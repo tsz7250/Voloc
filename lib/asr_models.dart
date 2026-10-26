@@ -56,16 +56,304 @@ sherpa_onnx.OnlineRecognizerConfig draftConfig(String dir) =>
       ),
     );
 
-/// Pass 2 (final): SenseVoice int8 — zh/en, punctuation + ITN.
-sherpa_onnx.OfflineRecognizerConfig finalConfig(String dir) =>
-    sherpa_onnx.OfflineRecognizerConfig(
+// ── Downloadable dedicated (per-language) models ──
+//
+// Models are fetched as individual files from the official sherpa-onnx
+// HuggingFace mirrors — no archives to unpack.
+
+class DownloadFile {
+  final String dir; // subdirectory under the models dir
+  final String name;
+  final String url;
+  final int sizeBytes;
+  const DownloadFile(this.dir, this.name, this.url, this.sizeBytes);
+}
+
+class DedicatedModel {
+  final String id; // also the on-disk directory name
+  final String language; // 'zh' | 'en'
+  final String kind; // 'paraformer' | 'whisper' | 'transducer' | 'sensevoice'
+  final String label;
+  final String note;
+  final List<DownloadFile> files;
+
+  /// True when the model emits punctuation by itself (Whisper); every other
+  /// model is paired with the shared punctuation model by default.
+  final bool selfPunctuating;
+  const DedicatedModel({
+    required this.id,
+    required this.language,
+    required this.kind,
+    required this.label,
+    required this.note,
+    required this.files,
+    this.selfPunctuating = false,
+  });
+
+  /// All model files (punct is optional) present with the expected size.
+  bool isDownloaded(String modelsDir) {
+    for (final f in files.where((f) => f.dir == id)) {
+      final file = File(p.join(modelsDir, f.dir, f.name));
+      if (!file.existsSync() || file.lengthSync() != f.sizeBytes) return false;
+    }
+    return true;
+  }
+
+  int get totalBytes => files.fold(0, (a, f) => a + f.sizeBytes);
+
+  sherpa_onnx.OfflineRecognizerConfig buildConfig(String modelsDir) {
+    final d = p.join(modelsDir, id);
+    switch (kind) {
+      case 'paraformer':
+        return sherpa_onnx.OfflineRecognizerConfig(
+          model: sherpa_onnx.OfflineModelConfig(
+            paraformer: sherpa_onnx.OfflineParaformerModelConfig(
+                model: p.join(d, 'model.int8.onnx')),
+            tokens: p.join(d, 'tokens.txt'),
+            numThreads: 2,
+          ),
+        );
+      case 'whisper':
+        return sherpa_onnx.OfflineRecognizerConfig(
+          model: sherpa_onnx.OfflineModelConfig(
+            whisper: sherpa_onnx.OfflineWhisperModelConfig(
+              encoder: p.join(d, 'base.en-encoder.int8.onnx'),
+              decoder: p.join(d, 'base.en-decoder.int8.onnx'),
+            ),
+            tokens: p.join(d, 'base.en-tokens.txt'),
+            numThreads: 2,
+          ),
+        );
+      case 'sensevoice': // 粵語強化版 — 解碼語言用 auto（官方範例同）
+        return sherpa_onnx.OfflineRecognizerConfig(
+          model: sherpa_onnx.OfflineModelConfig(
+            senseVoice: sherpa_onnx.OfflineSenseVoiceModelConfig(
+              model: p.join(d, 'model.int8.onnx'),
+              language: 'auto',
+              useInverseTextNormalization: true,
+            ),
+            tokens: p.join(d, 'tokens.txt'),
+            numThreads: 2,
+          ),
+        );
+      case 'transducer': // NeMo Parakeet TDT
+        return sherpa_onnx.OfflineRecognizerConfig(
+          model: sherpa_onnx.OfflineModelConfig(
+            transducer: sherpa_onnx.OfflineTransducerModelConfig(
+              encoder: p.join(d, 'encoder.int8.onnx'),
+              decoder: p.join(d, 'decoder.int8.onnx'),
+              joiner: p.join(d, 'joiner.int8.onnx'),
+            ),
+            tokens: p.join(d, 'tokens.txt'),
+            modelType: 'nemo_transducer',
+            numThreads: 2,
+          ),
+        );
+      default:
+        throw UnsupportedError('Unknown model kind: $kind');
+    }
+  }
+}
+
+const String _hf =
+    'https://huggingface.co/csukuangfj/sherpa-onnx-';
+
+/// Shared punctuation model (CT-Transformer, zh+en) — used by every model
+/// except Whisper, which punctuates by itself.
+const DownloadFile punctFile = DownloadFile(
+    'punct',
+    'model.onnx',
+    '${_hf}punct-ct-transformer-zh-en-vocab272727-2024-04-12/resolve/main/model.onnx',
+    294372519);
+
+/// The punctuation model as a standalone downloadable unit — lets SenseVoice
+/// users (no dedicated model) add punctuation too. Never listed as an ASR
+/// model (language is empty so it never matches a language filter).
+const DedicatedModel punctModel = DedicatedModel(
+  id: 'punct',
+  language: '',
+  kind: 'none',
+  label: '標點模型',
+  note: '自動加標點（Whisper 免）',
+  files: [punctFile],
+);
+
+const List<DedicatedModel> dedicatedModels = [
+  DedicatedModel(
+    id: 'paraformer-zh',
+    language: 'zh',
+    kind: 'paraformer',
+    label: 'Paraformer 中文',
+    note: '推薦・快',
+    files: [
+      DownloadFile(
+          'paraformer-zh',
+          'model.int8.onnx',
+          '${_hf}paraformer-zh-2023-09-14/resolve/main/model.int8.onnx',
+          243371218),
+      DownloadFile(
+          'paraformer-zh',
+          'tokens.txt',
+          '${_hf}paraformer-zh-2023-09-14/resolve/main/tokens.txt',
+          75756),
+      punctFile,
+    ],
+  ),
+  DedicatedModel(
+    id: 'sensevoice-yue',
+    language: 'yue',
+    kind: 'sensevoice',
+    label: '粵語強化 SenseVoice',
+    note: '粵語 21.8k 小時微調・需標點模型',
+    files: [
+      DownloadFile(
+          'sensevoice-yue',
+          'model.int8.onnx',
+          '${_hf}sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/model.int8.onnx',
+          237115547),
+      DownloadFile(
+          'sensevoice-yue',
+          'tokens.txt',
+          '${_hf}sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/tokens.txt',
+          315894),
+      punctFile,
+    ],
+  ),
+  DedicatedModel(
+    id: 'whisper-base-en',
+    language: 'en',
+    kind: 'whisper',
+    label: 'Whisper base.en',
+    note: '推薦・快・自帶標點',
+    selfPunctuating: true,
+    files: [
+      DownloadFile(
+          'whisper-base-en',
+          'base.en-encoder.int8.onnx',
+          '${_hf}whisper-base.en/resolve/main/base.en-encoder.int8.onnx',
+          29120534),
+      DownloadFile(
+          'whisper-base-en',
+          'base.en-decoder.int8.onnx',
+          '${_hf}whisper-base.en/resolve/main/base.en-decoder.int8.onnx',
+          130669978),
+      DownloadFile(
+          'whisper-base-en',
+          'base.en-tokens.txt',
+          '${_hf}whisper-base.en/resolve/main/base.en-tokens.txt',
+          835554),
+    ],
+  ),
+  DedicatedModel(
+    id: 'parakeet-v3',
+    language: 'en',
+    kind: 'transducer',
+    label: 'Parakeet TDT v3',
+    note: '最高準確・較大',
+    files: [
+      DownloadFile(
+          'parakeet-v3',
+          'encoder.int8.onnx',
+          '${_hf}nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/encoder.int8.onnx',
+          652184281),
+      DownloadFile(
+          'parakeet-v3',
+          'decoder.int8.onnx',
+          '${_hf}nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/decoder.int8.onnx',
+          11845275),
+      DownloadFile(
+          'parakeet-v3',
+          'joiner.int8.onnx',
+          '${_hf}nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/joiner.int8.onnx',
+          6355277),
+      DownloadFile(
+          'parakeet-v3',
+          'tokens.txt',
+          '${_hf}nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/tokens.txt',
+          93939),
+      punctFile,
+    ],
+  ),
+];
+
+/// The model recommended for [language] under [tier] ('high' | 'low').
+/// Returns null when the recommendation is the bundled SenseVoice (no
+/// download needed).
+DedicatedModel? modelFor(String language, String tier,
+    {List<DedicatedModel> models = dedicatedModels}) {
+  String? want;
+  if (language == 'zh') {
+    want = tier == 'high' ? 'paraformer-zh' : null;
+  } else if (language == 'yue') {
+    want = tier == 'high' ? 'sensevoice-yue' : null;
+  } else if (language == 'en') {
+    want = tier == 'high' ? 'parakeet-v3' : 'whisper-base-en';
+  }
+  if (want == null) return null;
+  for (final m in models) {
+    if (m.id == want) return m;
+  }
+  return null;
+}
+
+/// Pass 2 (final): the best downloaded model for the language under [tier],
+/// else the bundled SenseVoice. [tier] decides the preference order; a
+/// missing download falls through to the next option. The record's
+/// [selfPunctuating] is false for every model that needs the shared
+/// punctuation recognizer. [models] is injectable for tests.
+({sherpa_onnx.OfflineRecognizerConfig config, bool selfPunctuating})
+    resolveFinalConfig(String dir, String language, String tier,
+        {List<DedicatedModel> models = dedicatedModels}) {
+  final wanted = <String>[];
+  if (language == 'zh') {
+    if (tier == 'high') wanted.add('paraformer-zh');
+  } else if (language == 'yue') {
+    if (tier == 'high') wanted.add('sensevoice-yue');
+  } else if (language == 'en') {
+    if (tier == 'high') {
+      wanted
+        ..add('parakeet-v3')
+        ..add('whisper-base-en');
+    } else {
+      wanted.add('whisper-base-en');
+    }
+  }
+  for (final id in wanted) {
+    for (final m in models) {
+      if (m.id == id && m.isDownloaded(dir)) {
+        return (config: m.buildConfig(dir), selfPunctuating: m.selfPunctuating);
+      }
+    }
+  }
+  return (config: senseVoiceConfig(dir, language), selfPunctuating: false);
+}
+
+sherpa_onnx.OfflineRecognizerConfig senseVoiceConfig(
+    String dir, String language) => sherpa_onnx.OfflineRecognizerConfig(
       model: sherpa_onnx.OfflineModelConfig(
         senseVoice: sherpa_onnx.OfflineSenseVoiceModelConfig(
           model: p.join(dir, 'sensevoice/model.int8.onnx'),
-          language: 'auto',
+          language: language,
           useInverseTextNormalization: true,
         ),
         tokens: p.join(dir, 'sensevoice/tokens.txt'),
         numThreads: 2,
       ),
     );
+
+/// Punctuation recognizer built from the shared CT-Transformer model;
+/// null when it has not been downloaded. Callers skip this for
+/// self-punctuating models (Whisper).
+sherpa_onnx.OfflinePunctuation? createPunctuation(String dir) {
+  final f = File(p.join(dir, 'punct', 'model.onnx'));
+  if (!f.existsSync()) return null;
+  return sherpa_onnx.OfflinePunctuation(
+    config: sherpa_onnx.OfflinePunctuationConfig(
+      model: sherpa_onnx.OfflinePunctuationModelConfig(
+        ctTransformer: f.path,
+        numThreads: 1,
+        debug: false,
+      ),
+    ),
+  );
+}
