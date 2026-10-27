@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:isolate';
+import 'dart:math' show sqrt;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_open_chinese_convert/flutter_open_chinese_convert.dart';
@@ -7,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 
 import 'asr_models.dart';
+import 'funasr_ffi.dart';
 import 'model_downloader.dart';
 
 /// Two-pass ASR engine.
@@ -46,6 +48,9 @@ class FinalSegment {
   // Manually entered or user-edited text — script switches must not
   // reconvert (or revert) it.
   bool edited = false;
+  // True while pass 2 is still decoding — text holds the draft preview
+  // until the final result replaces it in place.
+  bool decoding = false;
   FinalSegment(this.index, {this.raw = ''}) : text = raw;
 }
 
@@ -185,12 +190,17 @@ class AsrService extends ChangeNotifier {
     if (message is _DraftText) {
       _setDraft(message.text);
     } else if (message is _SpeechState) {
+      // Sent every chunk — notify only on change to keep the UI rebuild
+      // rate sane while recording.
+      if (isSpeech == message.isSpeech) return;
       isSpeech = message.isSpeech;
     } else if (message is _SegmentDetected) {
       // Placeholder so the UI shows pending text while the model decodes.
+      // Carries the current draft as a grey-italic preview — pass 2 then
+      // replaces it in place, so the live text never vanishes at a cut.
       if (message.index <= _resetBarrier) return;
       if (message.index > _maxIndex) _maxIndex = message.index;
-      finals.add(FinalSegment(message.index));
+      finals.add(FinalSegment(message.index, raw: _draftRaw)..decoding = true);
       _setDraft('');
     } else if (message is _SegmentFound) {
       // A segment still decoding from before the last reset — drop it.
@@ -213,6 +223,7 @@ class AsrService extends ChangeNotifier {
           s.raw = message.text;
         }
         s.text = message.text;
+        s.decoding = false;
         s.converted = script != 'traditional';
         if (script == 'traditional') {
           unawaited(_convertSegment(s));
@@ -499,11 +510,27 @@ class _AsrInitRequest {
 
 // ── Long-segment splitting ──
 
+/// Root mean square of [samples] — quiet-window test for the force cut.
+double rms(Float32List samples) {
+  var sum = 0.0;
+  for (final v in samples) {
+    sum += v * v;
+  }
+  return sqrt(sum / samples.length);
+}
+
 /// Maximum audio seconds sent to pass 2 in one decode. Longer VAD segments
 /// are split so phone decode latency stays bounded — sherpa's VAD lets
 /// segments grow unbounded (maxSpeechDuration only raises the threshold, it
 /// does not hard-cut; measured up to 194s on continuous speech).
 const int kMaxSegmentSeconds = 30;
+
+/// Force-cut: after [kMaxSegmentSeconds] of open speech, cut at the first
+/// quiet window (RMS below [kForceCutRms]) so the boundary lands on a
+/// natural pause instead of mid-word; [kMaxSegmentForceCutSeconds] is the
+/// no-pause fallback deadline.
+const double kForceCutRms = 0.01;
+const int kMaxSegmentForceCutSeconds = 35;
 
 /// Split [samples] longer than [maxSeconds] into pieces. Each cut lands at
 /// the end of the quietest [windowMs] window within [searchSeconds] before
@@ -570,6 +597,8 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
 
   var segmentIndex = 0;
   var lastDraftSent = '';
+  // Samples fed while speech is open — drives the ~30s force cut below.
+  var openSamples = 0;
 
   void drainSegments() {
     while (!vad.isEmpty()) {
@@ -598,10 +627,19 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
     }
   }
 
+  /// End the open speech segment now and hand it to pass 2 — bounds the
+  /// live draft length and the pass-2 wait on continuous speech.
+  void forceCut() {
+    vad.flush();
+    openSamples = 0;
+    drainSegments();
+  }
+
   receivePort.listen((message) {
     try {
       if (message is _Reset) {
         vad.reset();
+        openSamples = 0;
         draftStream.free();
         draftStream = draftRecognizer.createStream();
         // segmentIndex is never reset — indices stay monotonic so the UI can
@@ -611,6 +649,7 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
       }
       if (message is _Flush) {
         vad.flush();
+        openSamples = 0;
         drainSegments();
         return;
       }
@@ -629,6 +668,19 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
 
       vad.acceptWaveform(samples);
 
+      // Force-cut long open speech: after 30s wait for a quiet window (a
+      // natural pause — no mid-word split), hard-cut at 35s if none appears.
+      if (vad.isDetected()) {
+        openSamples += samples.length;
+        final seconds = openSamples / 16000;
+        if (seconds >= kMaxSegmentForceCutSeconds ||
+            (seconds >= kMaxSegmentSeconds && rms(samples) < kForceCutRms)) {
+          forceCut();
+        }
+      } else {
+        openSamples = 0;
+      }
+
       // Pass 1: update the live draft (zh-en zipformer only).
       if (draftEnabled) {
         draftStream.acceptWaveform(samples: samples, sampleRate: 16000);
@@ -639,9 +691,6 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
         if (draftText != lastDraftSent) {
           lastDraftSent = draftText;
           req.uiSendPort.send(_DraftText(draftText));
-        }
-        if (draftRecognizer.isEndpoint(draftStream)) {
-          draftRecognizer.reset(draftStream);
         }
       }
 
@@ -661,8 +710,13 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
 
   final choice = resolveFinalConfig(
       req.modelsDir, req.language, req.choices[req.language] ?? 'bundled');
-  var recognizer = sherpa_onnx.OfflineRecognizer(choice.config);
-  var punct = choice.selfPunctuating
+  // Fun-ASR-Nano runs on the llama.cpp FFI path; [choice.config] is a
+  // placeholder then and must not be instantiated. Nano is self-punctuating.
+  var funasr = choice.funasr ? FunasrAsr.tryOpen(req.modelsDir) : null;
+  var recognizer = funasr != null
+      ? null
+      : sherpa_onnx.OfflineRecognizer(choice.config);
+  var punct = funasr != null || choice.selfPunctuating
       ? null
       : createPunctuation(req.modelsDir);
   final receivePort = ReceivePort();
@@ -675,14 +729,21 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
       try {
         final choice = resolveFinalConfig(
             req.modelsDir, message.language, message.modelId);
-        final newRecognizer = sherpa_onnx.OfflineRecognizer(choice.config);
-        final newPunct = choice.selfPunctuating
+        final newFunasr = choice.funasr
+            ? FunasrAsr.tryOpen(req.modelsDir)
+            : null;
+        final newRecognizer = newFunasr != null
+            ? null
+            : sherpa_onnx.OfflineRecognizer(choice.config);
+        final newPunct = newFunasr != null || choice.selfPunctuating
             ? null
             : createPunctuation(req.modelsDir);
-        recognizer.free();
+        recognizer?.free();
         punct?.free();
+        funasr?.close();
         recognizer = newRecognizer;
         punct = newPunct;
+        funasr = newFunasr;
         debugPrint('ASR model switched: language=${message.language}');
       } catch (e, st) {
         debugPrint('Failed to switch ASR model: $e\n$st');
@@ -690,12 +751,29 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
       return;
     }
     if (message is! _AsrSegmentRequest) return;
+    final f = funasr;
+    if (f != null) {
+      try {
+        final sw = Stopwatch()..start();
+        final text = f.transcribe(message.samples);
+        final wall = sw.elapsedMilliseconds;
+        debugPrint('funasr: $wall ms / ${message.samples.length ~/ 16000} s'
+            ' RTF=${(wall / 1000 / (message.samples.length / 16000)).toStringAsFixed(3)}');
+        req.resultPort.send(_SegmentFound(message.index, text));
+      } catch (e, st) {
+        debugPrint('funasr error: $e\n$st');
+        req.resultPort.send(_SegmentFound(message.index, ''));
+      }
+      return;
+    }
+    final r = recognizer;
+    if (r == null) return;
     try {
-      final stream = recognizer.createStream();
+      final stream = r.createStream();
       stream.acceptWaveform(
           samples: message.samples, sampleRate: message.sampleRate);
-      recognizer.decode(stream);
-      var text = recognizer.getResult(stream).text;
+      r.decode(stream);
+      var text = r.getResult(stream).text;
       stream.free();
       final p = punct; // local: punct is reassigned by _RebuildFinal below
       if (p != null && text.isNotEmpty) {

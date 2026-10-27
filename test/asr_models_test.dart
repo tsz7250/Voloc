@@ -46,14 +46,15 @@ void main() {
     ],
   );
   final yue = const DedicatedModel(
-    id: 'sensevoice-yue',
-    language: 'yue',
-    kind: 'sensevoice',
+    id: 'funasr-nano',
+    language: 'zh',
+    kind: 'funasr-llm',
     label: '',
     note: '',
+    selfPunctuating: true,
     files: [
-      DownloadFile('sensevoice-yue', 'model.int8.onnx', 'http://x/c', 10),
-      DownloadFile('sensevoice-yue', 'tokens.txt', 'http://x/d', 5),
+      DownloadFile('funasr-nano', 'funasr-encoder-f16.gguf', 'http://x/n1', 10),
+      DownloadFile('funasr-nano', 'qwen3-0.6b-q4km.gguf', 'http://x/n2', 5),
     ],
   );
   final parakeet = const DedicatedModel(
@@ -85,9 +86,9 @@ void main() {
   final models = [para, yue, parakeet, moonshine];
 
   test('modelFor returns the per-language recommendation', () {
-    expect(modelFor('zh', models: models)!.id, 'paraformer-zh');
-    expect(modelFor('yue', models: models)!.id, 'sensevoice-yue');
-    expect(modelFor('en', models: models)!.id, 'parakeet-v2');
+    expect(modelFor('zh', models: models)!.id, 'funasr-nano');
+    expect(modelFor('yue', models: models), isNull); // bundled covers yue
+    expect(modelFor('en', models: models)!.id, 'moonshine-v2-en');
     expect(modelFor('fr', models: models), isNull);
   });
 
@@ -116,16 +117,16 @@ void main() {
     expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
   });
 
-  test('yue: bundled by default; dedicated when chosen and downloaded', () {
-    var cfg = resolveFinalConfig(tmp.path, 'yue', 'bundled', models: models);
+  test('zh: funasr-nano resolves to the FFI path; missing download falls back',
+      () {
+    var cfg = resolveFinalConfig(tmp.path, 'zh', 'funasr-nano', models: models);
+    expect(cfg.funasr, isFalse); // not downloaded yet
     expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
-    expect(cfg.config.model.senseVoice.language, 'yue');
 
-    download(yue);
-    cfg = resolveFinalConfig(
-        tmp.path, 'yue', 'sensevoice-yue', models: models);
-    expect(cfg.config.model.senseVoice.model, contains('sensevoice-yue'));
-    expect(cfg.selfPunctuating, isFalse); // needs the shared punct model
+    download(yue); // yue fixture now is the funasr-nano model
+    cfg = resolveFinalConfig(tmp.path, 'zh', 'funasr-nano', models: models);
+    expect(cfg.funasr, isTrue);
+    expect(cfg.selfPunctuating, isTrue);
   });
 
   test('en: moonshine choice self-punctuates; parakeet ignored unless chosen',
@@ -149,6 +150,23 @@ void main() {
     expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
   });
 
+  test('en: chosen-but-missing model falls back to another downloaded en model',
+      () {
+    download(moonshine);
+    final cfg = resolveFinalConfig(
+        tmp.path, 'en', 'parakeet-v2', models: models);
+    expect(cfg.config.model.moonshine.mergedDecoder,
+        contains('moonshine-v2-en'));
+    expect(cfg.funasr, isFalse);
+  });
+
+  test('en: persisted bundled choice resolves to the recommended model', () {
+    download(moonshine);
+    final cfg = resolveFinalConfig(tmp.path, 'en', 'bundled', models: models);
+    expect(cfg.config.model.moonshine.mergedDecoder,
+        contains('moonshine-v2-en'));
+  });
+
   test('incomplete download (wrong size) is ignored', () {
     touch('paraformer-zh/model.int8.onnx', 10);
     touch('paraformer-zh/tokens.txt', 4); // wrong size
@@ -165,9 +183,9 @@ void main() {
     expect(createPunctuation(tmp.path), isNull); // punct not downloaded
 
     download(yue);
-    final yueCfg = resolveFinalConfig(
-        tmp.path, 'yue', 'sensevoice-yue', models: models);
-    expect(yueCfg.selfPunctuating, isFalse);
+    final nanoCfg =
+        resolveFinalConfig(tmp.path, 'zh', 'funasr-nano', models: models);
+    expect(nanoCfg.selfPunctuating, isTrue);
   });
 
   test('punctModel is downloadable as a standalone unit and not an ASR model',

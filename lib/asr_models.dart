@@ -38,7 +38,8 @@ sherpa_onnx.VadModelConfig vadConfig(String dir) => sherpa_onnx.VadModelConfig(
       ),
       sampleRate: 16000,
       numThreads: 1,
-      debug: true, // diagnostics: log per-window speech probabilities
+      // flip to true only when tuning VAD — logs every window in release too
+      debug: false,
     );
 
 /// Pass 1 (draft): streaming zipformer bilingual zh-en, int8.
@@ -72,7 +73,7 @@ class DownloadFile {
 class DedicatedModel {
   final String id; // also the on-disk directory name
   final String language; // comma-separated target languages, e.g. 'zh,yue,en'
-  final String kind; // 'paraformer' | 'whisper' | 'transducer' | 'sensevoice'
+  final String kind; // 'paraformer' | 'sensevoice' | 'transducer' | 'moonshine2' | 'funasr-llm'
   final String label;
   final String note;
   final List<DownloadFile> files;
@@ -124,18 +125,6 @@ class DedicatedModel {
               decoder: p.join(d, 'base.en-decoder.int8.onnx'),
             ),
             tokens: p.join(d, 'base.en-tokens.txt'),
-            numThreads: 2,
-          ),
-        );
-      case 'sensevoice': // 粵語強化版 — 解碼語言用 auto（官方範例同）
-        return sherpa_onnx.OfflineRecognizerConfig(
-          model: sherpa_onnx.OfflineModelConfig(
-            senseVoice: sherpa_onnx.OfflineSenseVoiceModelConfig(
-              model: p.join(d, 'model.int8.onnx'),
-              language: 'auto',
-              useInverseTextNormalization: true,
-            ),
-            tokens: p.join(d, 'tokens.txt'),
             numThreads: 2,
           ),
         );
@@ -198,7 +187,7 @@ const List<DedicatedModel> dedicatedModels = [
     language: 'zh',
     kind: 'paraformer',
     label: 'Paraformer 中文',
-    note: '推薦・快',
+    note: '輕量・快',
     files: [
       DownloadFile(
           'paraformer-zh',
@@ -214,23 +203,23 @@ const List<DedicatedModel> dedicatedModels = [
     ],
   ),
   DedicatedModel(
-    id: 'sensevoice-yue',
-    language: 'yue',
-    kind: 'sensevoice',
-    label: '粵語強化 SenseVoice',
-    note: '粵語 21.8k 小時微調・需標點模型',
+    id: 'funasr-nano',
+    language: 'zh',
+    kind: 'funasr-llm',
+    label: 'Fun-ASR-Nano',
+    note: '最高準確・自帶標點',
+    selfPunctuating: true,
     files: [
       DownloadFile(
-          'sensevoice-yue',
-          'model.int8.onnx',
-          '${_hf}sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/model.int8.onnx',
-          237115547),
+          'funasr-nano',
+          'funasr-encoder-f16.gguf',
+          'https://huggingface.co/FunAudioLLM/Fun-ASR-Nano-GGUF/resolve/main/funasr-encoder-f16.gguf',
+          469331008),
       DownloadFile(
-          'sensevoice-yue',
-          'tokens.txt',
-          '${_hf}sense-voice-zh-en-ja-ko-yue-int8-2025-09-09/resolve/main/tokens.txt',
-          315894),
-      punctFile,
+          'funasr-nano',
+          'qwen3-0.6b-q4km.gguf',
+          'https://huggingface.co/FunAudioLLM/Fun-ASR-Nano-GGUF/resolve/main/qwen3-0.6b-q4km.gguf',
+          484219776),
     ],
   ),
   DedicatedModel(
@@ -268,7 +257,7 @@ const List<DedicatedModel> dedicatedModels = [
     language: 'en',
     kind: 'moonshine2',
     label: 'Moonshine v2 英文',
-    note: '輕量・快・自帶標點',
+    note: '推薦・輕量・自帶標點',
     selfPunctuating: true,
     files: [
       DownloadFile(
@@ -291,17 +280,19 @@ const List<DedicatedModel> dedicatedModels = [
 ];
 
 /// The recommended model for [language] — used to preselect the wizard and to
-/// mark suggestions. Every supported language has one; never null for zh/yue/en.
+/// mark suggestions. Null when the language has no downloadable dedicated
+/// model (yue: the bundled SenseVoice already covers it and needs no
+/// download).
 DedicatedModel? modelFor(String language,
     {List<DedicatedModel> models = dedicatedModels}) {
   final String want;
   switch (language) {
     case 'zh':
-      want = 'paraformer-zh';
+      want = 'funasr-nano';
     case 'yue':
-      want = 'sensevoice-yue';
+      return null; // bundled SenseVoice — same engine as the "強化" variant
     case 'en':
-      want = 'parakeet-v2';
+      want = 'moonshine-v2-en';
     default:
       return null;
   }
@@ -318,21 +309,65 @@ String modelSizeLabel(int bytes) {
   return '${(bytes / (1024 * 1024)).round()} MB';
 }
 
+/// Languages where the bundled SenseVoice is offered as a user choice —
+/// hidden for en, where its accuracy (WER 31.9%) is far below every
+/// downloadable option. The engine still uses it as an invisible last-resort
+/// filler when nothing is downloaded (the recognizer must always init).
+bool bundledUsable(String language) => language != 'en';
+
 /// Pass 2 (final): the per-language user-chosen model when downloaded, else
 /// the bundled SenseVoice. [modelId] is 'bundled' or a DedicatedModel id; a
 /// missing or incomplete download falls through to the bundled model.
+/// [funasr] marks the Fun-ASR-Nano GGUF model — it runs on the llama.cpp
+/// FFI path (FunasrAsr) and its sherpa [config] is never built.
 /// [models] is injectable for tests.
-({sherpa_onnx.OfflineRecognizerConfig config, bool selfPunctuating})
+({sherpa_onnx.OfflineRecognizerConfig config, bool selfPunctuating, bool funasr})
     resolveFinalConfig(String dir, String language, String modelId,
         {List<DedicatedModel> models = dedicatedModels}) {
   if (modelId != 'bundled') {
     for (final m in models) {
       if (m.id == modelId && m.isDownloaded(dir)) {
-        return (config: m.buildConfig(dir), selfPunctuating: m.selfPunctuating);
+        return _choiceFor(dir, m, language);
       }
     }
   }
-  return (config: senseVoiceConfig(dir, language), selfPunctuating: false);
+  // Language-aware fallback: the bundled SenseVoice is never offered for en,
+  // so fall to the recommended model, then any downloaded same-language model.
+  // SenseVoice stays as the engine-level filler of last resort (it keeps the
+  // recognizer initializable before any download exists).
+  if (!bundledUsable(language)) {
+    final rec = modelFor(language, models: models);
+    if (rec != null && rec.isDownloaded(dir)) {
+      return _choiceFor(dir, rec, language);
+    }
+    for (final m in models) {
+      if (m.supports(language) && m.isDownloaded(dir)) {
+        return _choiceFor(dir, m, language);
+      }
+    }
+  }
+  return (
+    config: senseVoiceConfig(dir, language),
+    selfPunctuating: false,
+    funasr: false
+  );
+}
+
+({sherpa_onnx.OfflineRecognizerConfig config, bool selfPunctuating, bool funasr})
+    _choiceFor(String dir, DedicatedModel m, String language) {
+  if (m.kind == 'funasr-llm') {
+    // [config] is a placeholder — never instantiated when [funasr].
+    return (
+      config: senseVoiceConfig(dir, language),
+      selfPunctuating: true,
+      funasr: true
+    );
+  }
+  return (
+    config: m.buildConfig(dir),
+    selfPunctuating: m.selfPunctuating,
+    funasr: false
+  );
 }
 
 sherpa_onnx.OfflineRecognizerConfig senseVoiceConfig(

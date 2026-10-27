@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/services.dart';
 import 'package:record/record.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -14,6 +16,12 @@ import 'transcript_store.dart';
 /// renders as a live list; otherwise the whole transcript is one editable
 /// document — one line = one segment = one file line. Edits commit on blur;
 /// the document is read-only while the engine is still processing.
+
+/// Android foreground service that keeps the mic alive while recording runs
+/// in the background; a no-op stub elsewhere.
+const MethodChannel _recordingService =
+    MethodChannel('transcript_app/recording_service');
+
 class TranscriptScreen extends StatefulWidget {
   final AsrService asr;
   // Open an existing conversation: resume editing and recording into the
@@ -63,7 +71,6 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   void initState() {
     super.initState();
     _asr.addListener(_onEngineUpdate);
-    _scroll.addListener(_onScroll);
     _docFocus.addListener(_onDocFocus);
     if (widget.initialPath != null) {
       // Defer: replaceTranscript notifies listeners — must not happen mid-build.
@@ -171,16 +178,44 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     if (mounted) setState(() {});
   }
 
-  void _onScroll() {
-    final pos = _scroll.position;
-    _wasAtBottom = pos.maxScrollExtent - pos.pixels < 60;
+  // Auto-follow is gesture-driven only: any user scroll toward earlier
+  // content (ScrollDirection.forward — the "swipe up to read" direction)
+  // stops it at once — engine updates arrive many times per second and
+  // would otherwise jump back to the bottom mid-drag. Scrolling back near
+  // the bottom re-arms it.
+  void _onUserScroll(UserScrollNotification n) {
+    if (n.direction == ScrollDirection.forward) {
+      _wasAtBottom = false;
+    } else {
+      final pos = _scroll.position;
+      _wasAtBottom = pos.maxScrollExtent - pos.pixels < 60;
+    }
   }
 
   void _scrollToEnd() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scroll.hasClients) return;
-      _scroll.jumpTo(_scroll.position.maxScrollExtent);
+      // Re-check at execution time: a jump scheduled before the user grabbed
+      // the list must not run — jumpTo kills an active drag and its idle
+      // notification re-arms follow, which would pin the view forever.
+      if (!_wasAtBottom || !_scroll.hasClients) return;
+      // Never stomp an active scroll (user drag, ballistic, button animation).
+      if (_scroll.position.isScrollingNotifier.value) return;
+      final pos = _scroll.position;
+      if (pos.maxScrollExtent - pos.pixels < 1) return;
+      _scroll.jumpTo(pos.maxScrollExtent);
     });
+  }
+
+  /// One-shot animated return to the live tail (jump-to-latest button).
+  /// Engine follow keeps using jumpTo — it fires many times per second and
+  /// would restart the animation on every update.
+  void _animateToEnd() {
+    if (!_scroll.hasClients) return;
+    _scroll.animateTo(
+      _scroll.position.maxScrollExtent,
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   Future<void> _toggle() async {
@@ -224,9 +259,11 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
     _wasAtBottom = true;
     setState(() => _recording = true);
+    _recordingService.invokeMethod<void>('start').catchError((_) {});
   }
 
   Future<void> _stop() async {
+    _recordingService.invokeMethod<void>('stop').catchError((_) {});
     await _micSub?.cancel();
     _micSub = null;
     await _recorder.stop();
@@ -425,41 +462,83 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   }
 
   /// Live view while recording: finalized segments plus the draft line.
+  /// A jump-to-latest button appears when the user has scrolled away from
+  /// the bottom; tapping it resumes auto-follow.
   Widget _liveTranscript() {
-    return ListView.builder(
-      controller: _scroll,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      itemCount: _asr.finals.length + (_asr.draft.isEmpty ? 0 : 1),
-      itemBuilder: (context, i) {
-        if (i < _asr.finals.length) {
-          final seg = _asr.finals[i];
-          final pending = seg.text.isEmpty;
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 10),
-            child: Text(
-              pending ? '…' : seg.text,
-              style: TextStyle(
-                fontSize: 17,
-                height: 1.5,
-                color: pending ? Colors.grey : Colors.white,
+    return NotificationListener<UserScrollNotification>(
+      onNotification: (n) {
+        _onUserScroll(n);
+        return false;
+      },
+      child: Stack(
+        children: [
+          ListView.builder(
+            controller: _scroll,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            itemCount: _asr.finals.length + (_asr.draft.isEmpty ? 0 : 1),
+            itemBuilder: (context, i) {
+              if (i < _asr.finals.length) {
+                final seg = _asr.finals[i];
+                // Pass 2 still decoding: show the draft preview in place — the
+                // text never vanishes at a cut, it upgrades to the final result.
+                if (seg.decoding) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Text(
+                      seg.text,
+                      style: TextStyle(
+                        fontSize: 17,
+                        height: 1.5,
+                        fontStyle: FontStyle.italic,
+                        color: Colors.grey.shade500,
+                      ),
+                    ),
+                  );
+                }
+                final pending = seg.text.isEmpty;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Text(
+                    pending ? '…' : seg.text,
+                    style: TextStyle(
+                      fontSize: 17,
+                      height: 1.5,
+                      color: pending ? Colors.grey : Colors.white,
+                    ),
+                  ),
+                );
+              }
+              // Draft line (pass 1, unpunctuated).
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Text(
+                  _asr.draft,
+                  style: TextStyle(
+                    fontSize: 17,
+                    height: 1.5,
+                    fontStyle: FontStyle.italic,
+                    color: Colors.grey.shade500,
+                  ),
+                ),
+              );
+            },
+          ),
+          if (!_wasAtBottom)
+            Positioned(
+              right: 16,
+              bottom: 16,
+              child: FloatingActionButton.small(
+                heroTag: null,
+                tooltip: '跳到最新',
+                onPressed: () {
+                  setState(() => _wasAtBottom = true);
+                  _animateToEnd();
+                },
+                child: const Icon(Icons.arrow_downward_rounded),
               ),
             ),
-          );
-        }
-        // Draft line (pass 1, unpunctuated).
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: Text(
-            _asr.draft,
-            style: TextStyle(
-              fontSize: 17,
-              height: 1.5,
-              fontStyle: FontStyle.italic,
-              color: Colors.grey.shade500,
-            ),
-          ),
-        );
-      },
+        ],
+      ),
     );
   }
 }

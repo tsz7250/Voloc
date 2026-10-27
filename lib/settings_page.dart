@@ -155,7 +155,7 @@ class _SettingsPageState extends State<SettingsPage> {
               _section('模型'),
               const Padding(
                 padding: EdgeInsets.fromLTRB(4, 0, 4, 0),
-                child: Text('每種語言選一個模型；未下載前自動使用內建模型。',
+                child: Text('每種語言選一個模型；未下載時自動改用其他可用模型。',
                     style: TextStyle(fontSize: 12)),
               ),
               for (final lang in const ['zh', 'yue', 'en']) ...[
@@ -165,11 +165,12 @@ class _SettingsPageState extends State<SettingsPage> {
                   onChanged: (v) => asr.setModelChoice(lang, v!),
                   child: Column(
                     children: [
-                      const RadioListTile<String>(
-                        value: 'bundled',
-                        title: Text('內建模型'),
-                        subtitle: Text('無需下載'),
-                      ),
+                      if (bundledUsable(lang))
+                        const RadioListTile<String>(
+                          value: 'bundled',
+                          title: Text('內建模型'),
+                          subtitle: Text('無需下載'),
+                        ),
                       for (final m in dedicatedModels)
                         if (m.supports(lang))
                           RadioListTile<String>(

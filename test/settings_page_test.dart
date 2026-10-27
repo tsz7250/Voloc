@@ -40,10 +40,10 @@ void main() {
     await pumpPage(tester);
 
     expect(find.textContaining('Paraformer'), findsOneWidget);
-    expect(find.textContaining('粵語強化'), findsOneWidget);
+    expect(find.textContaining('Fun-ASR-Nano'), findsOneWidget);
     expect(find.textContaining('Moonshine'), findsOneWidget);
     expect(find.textContaining('Parakeet'), findsOneWidget);
-    expect(find.text('內建模型'), findsNWidgets(3));
+    expect(find.text('內建模型'), findsNWidgets(2)); // en has no bundled option
 
     // Removed sections stay removed.
     expect(find.text('預設輸出文字'), findsNothing);

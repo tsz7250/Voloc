@@ -152,10 +152,11 @@ class _OnboardingPageState extends State<OnboardingPage> {
                       onChanged: (v) => setState(() => _choice[value] = v!),
                       child: Column(
                         children: [
-                          const RadioListTile<String>(
-                            value: 'bundled',
-                            title: Text('內建模型（不下載）'),
-                          ),
+                          if (bundledUsable(value))
+                            const RadioListTile<String>(
+                              value: 'bundled',
+                              title: Text('內建模型（不下載）'),
+                            ),
                           for (final m in dedicatedModels)
                             if (m.supports(value))
                               RadioListTile<String>(
