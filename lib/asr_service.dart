@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 
 import 'asr_models.dart';
+import 'model_downloader.dart';
 
 /// Two-pass ASR engine.
 ///
@@ -14,14 +15,17 @@ import 'asr_models.dart';
 /// unpunctuated text while the user speaks. Skipped for languages the
 /// zipformer doesn't cover (ja/ko/yue).
 /// Pass 2 (final): on each VAD segment end, the segment's audio goes to the
-/// ASR isolate, the selected model (SenseVoice or a downloaded dedicated
+/// ASR isolate, the selected model (SenseVoice or the user-chosen dedicated
 /// model) re-transcribes it (accurate + punctuation) and the UI replaces
 /// that segment's draft.
 ///
-/// User settings (language, output script, dedicated model) live here and
-/// persist via shared_preferences. Traditional Chinese output is produced in
-/// the UI isolate with OpenCC (s2t) — the platform channel cannot run in the
-/// background isolates.
+/// User settings live here and persist via shared_preferences:
+///   - defaultLanguage: preselected by the new-conversation setup page.
+///   - modelChoice: per-language model id ('bundled' or DedicatedModel id).
+///   - language/script: effective per-conversation values, owned by the
+///     setup page / quick picker, never reset by the engine.
+/// Traditional Chinese output is produced in the UI isolate with OpenCC
+/// (s2t) — the platform channel cannot run in the background isolates.
 ///
 /// Message flow (mirrors the sherpa-onnx flutter example):
 ///   UI -> VAD isolate:            _AudioChunk
@@ -39,6 +43,9 @@ class FinalSegment {
   // True once text is in its final display form (immediately for
   // simplified, after OpenCC for traditional) — the save flow waits for it.
   bool converted = false;
+  // Manually entered or user-edited text — script switches must not
+  // reconvert (or revert) it.
+  bool edited = false;
   FinalSegment(this.index, {this.raw = ''}) : text = raw;
 }
 
@@ -50,30 +57,34 @@ class AsrService extends ChangeNotifier {
   bool isSpeech = false;
 
   // ── User settings ──
-  // Two layers: the persisted defaults (settings sheet) and the effective
-  // per-conversation values (quick picker on the main screen). A new
-  // conversation (reset) reverts the effective values to the defaults.
-  /// Defaults, persisted.
+  /// Persisted default, preselected by the new-conversation setup page.
   String defaultLanguage = 'zh';
-  String defaultScript = 'simplified';
+  /// Per-language model choice: language -> model id or 'bundled'.
+  final Map<String, String> modelChoice = {
+    'zh': 'bundled',
+    'yue': 'bundled',
+    'en': 'bundled',
+  };
   /// Effective values for the current conversation.
   String language = 'zh';
   String script = 'simplified';
-  /// Device tier: 'high' (best accuracy, bigger downloads) | 'low' (small
-  /// models). Decides which dedicated model is recommended per language.
-  String tier = 'high';
   String? modelsDir;
 
+  /// Model download progress by model id (drives the home progress bar and
+  /// the settings page rows).
+  final Map<String, DownloadProgress> downloads = {};
+
   static const _prefDefaultLanguage = 'asr.default.language';
-  static const _prefDefaultScript = 'asr.default.script';
-  static const _prefTier = 'asr.tier';
+  static const _prefModelChoice = 'asr.model.';
 
   bool get _draftSupported => language == 'zh' || language == 'en';
 
   // Segment indices are monotonic across sessions; on reset we drop results
-  // still in flight from before the reset.
+  // still in flight from before the reset. Manual segments count down from
+  // -1 so they can never collide with VAD segment indices.
   int _maxIndex = -1;
   int _resetBarrier = -1;
+  int _manualSeq = 0;
   String _draftRaw = '';
 
   Isolate? _vadIsolate;
@@ -83,6 +94,15 @@ class AsrService extends ChangeNotifier {
   ReceivePort? _vadReceivePort;
   ReceivePort? _asrReceivePort;
 
+  /// Copy bundled assets to disk without starting the isolates — enough for
+  /// download/delete state checks. Tolerates failures (test env, early boot).
+  Future<void> ensureModelsDir() async {
+    if (modelsDir != null) return;
+    try {
+      modelsDir = await prepareModels();
+    } catch (_) {}
+  }
+
   Future<void> init() async {
     if (state != EngineState.uninitialized) return;
     state = EngineState.initializing;
@@ -90,10 +110,10 @@ class AsrService extends ChangeNotifier {
     try {
       final prefs = await SharedPreferences.getInstance();
       defaultLanguage = prefs.getString(_prefDefaultLanguage) ?? defaultLanguage;
-      defaultScript = prefs.getString(_prefDefaultScript) ?? defaultScript;
-      tier = prefs.getString(_prefTier) ?? tier;
-      language = defaultLanguage;
-      script = defaultScript;
+      for (final lang in modelChoice.keys.toList()) {
+        final v = prefs.getString('$_prefModelChoice$lang');
+        if (v != null) modelChoice[lang] = v;
+      }
 
       final modelsDir = await prepareModels();
       this.modelsDir = modelsDir;
@@ -107,7 +127,7 @@ class AsrService extends ChangeNotifier {
           resultPort: _vadReceivePort!.sendPort,
           modelsDir: modelsDir,
           language: language,
-          tier: tier,
+          choices: Map.of(modelChoice),
         ),
       );
       _asrSendPort = await _asrReceivePort!.first
@@ -141,11 +161,24 @@ class AsrService extends ChangeNotifier {
       await vadReady.future.timeout(const Duration(seconds: 120));
 
       state = EngineState.ready;
+      // Punctuation is an automatic enhancement for every user (bundled
+      // included) — fetch it in the background when missing.
+      unawaited(_ensurePunctDownloaded());
     } catch (e) {
       state = EngineState.error;
       error = '$e';
     }
     notifyListeners();
+  }
+
+  Future<void> _ensurePunctDownloaded() async {
+    final dir = modelsDir;
+    if (dir == null || punctModel.isDownloaded(dir)) return;
+    try {
+      await downloadDedicated(punctModel);
+    } catch (_) {
+      // Enhancement only — the next launch tries again.
+    }
   }
 
   void _onWorkerMessage(dynamic message) {
@@ -214,6 +247,7 @@ class AsrService extends ChangeNotifier {
   }
 
   Future<void> _convertSegment(FinalSegment s) async {
+    if (s.edited) return;
     try {
       final converted = await ChineseConverter.convert(s.raw, S2T());
       if (finals.contains(s) && script == 'traditional') {
@@ -231,18 +265,10 @@ class AsrService extends ChangeNotifier {
     _vadSendPort?.send(_AudioChunk(samples));
   }
 
-  /// Clear transcript state for a fresh session; isolates stay alive. A new
-  /// conversation reverts the effective language/script to the defaults.
+  /// Clear transcript state for a fresh conversation; isolates stay alive.
+  /// Session language/script are left alone — the setup page owns them.
   void reset() {
-    if (language != defaultLanguage) {
-      language = defaultLanguage;
-      notifyListeners();
-      _asrSendPort?.send(_RebuildFinal(language: language, tier: tier));
-    }
-    if (script != defaultScript) {
-      script = defaultScript;
-      notifyListeners();
-    }
+    _manualSeq = 0;
     _vadSendPort?.send(_Reset());
     _vadSendPort?.send(_SetDraftEnabled(_draftSupported));
   }
@@ -251,7 +277,8 @@ class AsrService extends ChangeNotifier {
   /// dedicated model) is downloaded/deleted so the change takes effect at
   /// once.
   void refreshFinal() {
-    _asrSendPort?.send(_RebuildFinal(language: language, tier: tier));
+    _asrSendPort?.send(_RebuildFinal(
+        language: language, modelId: modelChoice[language] ?? 'bundled'));
   }
 
   /// Emit any open speech segment (call when recording stops).
@@ -259,14 +286,31 @@ class AsrService extends ChangeNotifier {
     _vadSendPort?.send(_Flush());
   }
 
+  // ── Document editor ──
+
+  /// Rebuild the transcript from hand-edited lines (document editor commit).
+  /// Lines become manual, edit-locked segments (negative indices; script
+  /// switches never reconvert them).
+  void replaceTranscript(List<String> lines) {
+    finals.clear();
+    for (final line in lines) {
+      final s = FinalSegment(--_manualSeq, raw: line);
+      s.converted = true; // typed text is final — no OpenCC pass
+      s.edited = true;
+      finals.add(s);
+    }
+    notifyListeners();
+  }
+
   // ── Settings ──
 
-  // Session-effective (main-screen quick picker; not persisted).
+  // Session-effective (setup page / quick picker; not persisted).
   Future<void> setSessionLanguage(String value) async {
     if (value == language) return;
     language = value;
     notifyListeners();
-    _asrSendPort?.send(_RebuildFinal(language: language, tier: tier));
+    _asrSendPort?.send(_RebuildFinal(
+        language: language, modelId: modelChoice[language] ?? 'bundled'));
     _vadSendPort?.send(_SetDraftEnabled(_draftSupported));
   }
 
@@ -274,7 +318,7 @@ class AsrService extends ChangeNotifier {
     await _applyScript(value);
   }
 
-  // Defaults (settings sheet; persisted; current conversation unaffected).
+  // Defaults (setup page preselect; persisted; current conversation unaffected).
   Future<void> setDefaultLanguage(String value) async {
     if (value == defaultLanguage) return;
     defaultLanguage = value;
@@ -283,32 +327,29 @@ class AsrService extends ChangeNotifier {
     await prefs.setString(_prefDefaultLanguage, value);
   }
 
-  Future<void> setDefaultScript(String value) async {
-    if (value == defaultScript) return;
-    defaultScript = value;
+  /// Choose the model for [language] ('bundled' or a model id). Missing
+  /// downloads fall back to the bundled model until they finish.
+  Future<void> setModelChoice(String language, String id) async {
+    if (modelChoice[language] == id) return;
+    modelChoice[language] = id;
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefDefaultScript, value);
+    await prefs.setString('$_prefModelChoice$language', id);
+    if (language == this.language) {
+      _asrSendPort?.send(_RebuildFinal(language: language, modelId: id));
+    }
   }
 
-  /// Switch the device tier ('high' | 'low'); changes the recommended model.
-  Future<void> setTier(String value) async {
-    if (value == tier) return;
-    tier = value;
-    notifyListeners();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_prefTier, value);
-    _asrSendPort?.send(_RebuildFinal(language: language, tier: tier));
-  }
-
-  /// Switch the session's output script; existing text is converted in place.
+  /// Switch the session's output script; existing text is converted in place
+  /// (manually edited segments keep their text).
   Future<void> _applyScript(String value) async {
     if (value == script) return;
     script = value;
     notifyListeners();
 
     if (value == 'traditional') {
-      await Future.wait(finals.map(_convertSegment));
+      await Future
+          .wait([for (final s in finals) if (!s.edited) _convertSegment(s)]);
       if (_draftRaw.isNotEmpty) {
         try {
           draft = await ChineseConverter.convert(_draftRaw, S2T());
@@ -317,11 +358,51 @@ class AsrService extends ChangeNotifier {
     } else {
       // Back to the model output — no lossy round-trip.
       for (final s in finals) {
-        s.text = s.raw;
-        s.converted = script != 'traditional';
+        s.converted = true;
+        if (!s.edited) s.text = s.raw;
       }
       draft = _draftRaw;
     }
+    notifyListeners();
+  }
+
+  // ── Downloads ──
+
+  /// Download a model (language model or punctuation), reporting progress in
+  /// [downloads]. Callers own error display.
+  Future<void> downloadDedicated(DedicatedModel m) async {
+    final dir = modelsDir;
+    if (dir == null) throw Exception('模型目錄尚未就緒');
+    downloads[m.id] = DownloadProgress(
+      modelId: m.id,
+      fraction: 0,
+      downloadedBytes: 0,
+      totalBytes: m.totalBytes,
+      currentFile: '',
+    );
+    notifyListeners();
+    try {
+      await downloadModel(m, dir, onProgress: (p) {
+        downloads[m.id] = p;
+        notifyListeners();
+      });
+      downloads.remove(m.id);
+      refreshFinal(); // the new model (or punct) takes effect at once
+    } catch (e) {
+      downloads.remove(m.id);
+      rethrow;
+    } finally {
+      notifyListeners();
+    }
+  }
+
+  /// Uninstall a downloaded model. The shared punctuation model is kept on
+  /// disk — other models may still need it.
+  Future<void> deleteDedicated(DedicatedModel m) async {
+    final dir = modelsDir;
+    if (dir == null) return;
+    await deleteModel(m, dir);
+    refreshFinal();
     notifyListeners();
   }
 
@@ -355,8 +436,8 @@ class _SetDraftEnabled {
 
 class _RebuildFinal {
   final String language;
-  final String tier;
-  const _RebuildFinal({required this.language, required this.tier});
+  final String modelId; // 'bundled' or a DedicatedModel id
+  const _RebuildFinal({required this.language, required this.modelId});
 }
 
 class _AsrSegmentRequest {
@@ -406,13 +487,13 @@ class _AsrInitRequest {
   final SendPort resultPort;
   final String modelsDir;
   final String language;
-  final String tier;
+  final Map<String, String> choices;
   const _AsrInitRequest({
     required this.readyPort,
     required this.resultPort,
     required this.modelsDir,
     required this.language,
-    required this.tier,
+    required this.choices,
   });
 }
 
@@ -578,7 +659,8 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
 Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
   await sherpa_onnx.initBindingsAsync();
 
-  final choice = resolveFinalConfig(req.modelsDir, req.language, req.tier);
+  final choice = resolveFinalConfig(
+      req.modelsDir, req.language, req.choices[req.language] ?? 'bundled');
   var recognizer = sherpa_onnx.OfflineRecognizer(choice.config);
   var punct = choice.selfPunctuating
       ? null
@@ -592,7 +674,7 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
       // messages are processed sequentially, so no decode is in flight.
       try {
         final choice = resolveFinalConfig(
-            req.modelsDir, message.language, message.tier);
+            req.modelsDir, message.language, message.modelId);
         final newRecognizer = sherpa_onnx.OfflineRecognizer(choice.config);
         final newPunct = choice.selfPunctuating
             ? null

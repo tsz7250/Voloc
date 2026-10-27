@@ -57,105 +57,116 @@ void main() {
     ],
   );
   final parakeet = const DedicatedModel(
-    id: 'parakeet-v3',
+    id: 'parakeet-v2',
     language: 'en',
     kind: 'transducer',
     label: '',
     note: '',
     files: [
-      DownloadFile('parakeet-v3', 'encoder.int8.onnx', 'http://x/e', 10),
-      DownloadFile('parakeet-v3', 'decoder.int8.onnx', 'http://x/f', 5),
-      DownloadFile('parakeet-v3', 'joiner.int8.onnx', 'http://x/g', 1),
-      DownloadFile('parakeet-v3', 'tokens.txt', 'http://x/h', 1),
+      DownloadFile('parakeet-v2', 'encoder.int8.onnx', 'http://x/e', 10),
+      DownloadFile('parakeet-v2', 'decoder.int8.onnx', 'http://x/f', 5),
+      DownloadFile('parakeet-v2', 'joiner.int8.onnx', 'http://x/g', 1),
+      DownloadFile('parakeet-v2', 'tokens.txt', 'http://x/h', 1),
     ],
   );
-  final whisper = const DedicatedModel(
-    id: 'whisper-base-en',
+  final moonshine = const DedicatedModel(
+    id: 'moonshine-v2-en',
     language: 'en',
-    kind: 'whisper',
+    kind: 'moonshine2',
     label: '',
     note: '',
     selfPunctuating: true,
     files: [
-      DownloadFile('whisper-base-en', 'base.en-encoder.int8.onnx', 'http://x/i', 10),
-      DownloadFile('whisper-base-en', 'base.en-decoder.int8.onnx', 'http://x/j', 10),
-      DownloadFile('whisper-base-en', 'base.en-tokens.txt', 'http://x/k', 1),
+      DownloadFile('moonshine-v2-en', 'encoder_model.ort', 'http://x/m1', 10),
+      DownloadFile('moonshine-v2-en', 'decoder_model_merged.ort', 'http://x/m2', 10),
+      DownloadFile('moonshine-v2-en', 'tokens.txt', 'http://x/m3', 1),
     ],
   );
-  final models = [para, yue, parakeet, whisper];
+  final models = [para, yue, parakeet, moonshine];
 
-  test('modelFor maps language + tier to the recommended model', () {
-    expect(modelFor('zh', 'high', models: models)!.id, 'paraformer-zh');
-    expect(modelFor('zh', 'low', models: models), isNull);
-    expect(modelFor('yue', 'high', models: models)!.id, 'sensevoice-yue');
-    expect(modelFor('yue', 'low', models: models), isNull);
-    expect(modelFor('en', 'high', models: models)!.id, 'parakeet-v3');
-    expect(modelFor('en', 'low', models: models)!.id, 'whisper-base-en');
+  test('modelFor returns the per-language recommendation', () {
+    expect(modelFor('zh', models: models)!.id, 'paraformer-zh');
+    expect(modelFor('yue', models: models)!.id, 'sensevoice-yue');
+    expect(modelFor('en', models: models)!.id, 'parakeet-v2');
+    expect(modelFor('fr', models: models), isNull);
   });
 
-  test('zh high -> Paraformer; missing download -> SenseVoice(zh)', () {
-    var cfg = resolveFinalConfig(tmp.path, 'zh', 'high', models: models);
+  test('supports() matches the single language and rejects others', () {
+    expect(para.supports('zh'), isTrue);
+    expect(para.supports('en'), isFalse);
+    expect(punctModel.supports('zh'), isFalse); // punct 永遠不匹配語言
+  });
+
+  test('missing download falls back to SenseVoice; download switches it', () {
+    var cfg =
+        resolveFinalConfig(tmp.path, 'zh', 'paraformer-zh', models: models);
     expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
     expect(cfg.config.model.senseVoice.language, 'zh');
     expect(cfg.selfPunctuating, isFalse);
 
     download(para);
-    cfg = resolveFinalConfig(tmp.path, 'zh', 'high', models: models);
+    cfg = resolveFinalConfig(tmp.path, 'zh', 'paraformer-zh', models: models);
     expect(cfg.config.model.paraformer.model, contains('paraformer-zh'));
     expect(cfg.selfPunctuating, isFalse);
   });
 
-  test('zh low -> SenseVoice even when Paraformer is downloaded', () {
+  test('explicit bundled choice ignores downloaded models', () {
     download(para);
-    final cfg = resolveFinalConfig(tmp.path, 'zh', 'low', models: models);
+    final cfg = resolveFinalConfig(tmp.path, 'zh', 'bundled', models: models);
     expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
   });
 
-  test('yue high -> dedicated Cantonese model; low -> SenseVoice(yue)', () {
-    var cfg = resolveFinalConfig(tmp.path, 'yue', 'high', models: models);
+  test('yue: bundled by default; dedicated when chosen and downloaded', () {
+    var cfg = resolveFinalConfig(tmp.path, 'yue', 'bundled', models: models);
     expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
     expect(cfg.config.model.senseVoice.language, 'yue');
 
     download(yue);
-    cfg = resolveFinalConfig(tmp.path, 'yue', 'high', models: models);
+    cfg = resolveFinalConfig(
+        tmp.path, 'yue', 'sensevoice-yue', models: models);
     expect(cfg.config.model.senseVoice.model, contains('sensevoice-yue'));
     expect(cfg.selfPunctuating, isFalse); // needs the shared punct model
   });
 
-  test('en high prefers Parakeet, falls back to Whisper, then SenseVoice', () {
-    download(whisper);
-    var cfg = resolveFinalConfig(tmp.path, 'en', 'high', models: models);
-    expect(cfg.config.model.whisper.encoder, contains('whisper-base-en'));
-    expect(cfg.selfPunctuating, isTrue); // Whisper needs no punct model
-
+  test('en: moonshine choice self-punctuates; parakeet ignored unless chosen',
+      () {
     download(parakeet);
-    cfg = resolveFinalConfig(tmp.path, 'en', 'high', models: models);
-    expect(cfg.config.model.transducer.encoder, contains('parakeet-v3'));
+    download(moonshine);
+    var cfg = resolveFinalConfig(
+        tmp.path, 'en', 'moonshine-v2-en', models: models);
+    expect(cfg.config.model.moonshine.mergedDecoder,
+        contains('moonshine-v2-en'));
+    expect(cfg.selfPunctuating, isTrue); // Moonshine needs no punct model
+
+    cfg = resolveFinalConfig(tmp.path, 'en', 'parakeet-v2', models: models);
+    expect(cfg.config.model.transducer.encoder, contains('parakeet-v2'));
     expect(cfg.selfPunctuating, isFalse);
   });
 
-  test('en low -> Whisper only; Parakeet ignored even when downloaded', () {
-    download(parakeet);
-    download(whisper);
-    final cfg = resolveFinalConfig(tmp.path, 'en', 'low', models: models);
-    expect(cfg.config.model.whisper.encoder, contains('whisper-base-en'));
+  test('missing moonshine download falls back to SenseVoice(en)', () {
+    final cfg = resolveFinalConfig(
+        tmp.path, 'en', 'moonshine-v2-en', models: models);
+    expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
   });
 
   test('incomplete download (wrong size) is ignored', () {
     touch('paraformer-zh/model.int8.onnx', 10);
     touch('paraformer-zh/tokens.txt', 4); // wrong size
-    final cfg = resolveFinalConfig(tmp.path, 'zh', 'high', models: models);
+    final cfg =
+        resolveFinalConfig(tmp.path, 'zh', 'paraformer-zh', models: models);
     expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
   });
 
-  test('only Whisper is exempt from the external punctuation model', () {
+  test('self-punctuating models are exempt from the punct model', () {
     // No punct file on disk -> null either way (no native call needed).
-    final sense = resolveFinalConfig(tmp.path, 'zh', 'high', models: models);
+    final sense =
+        resolveFinalConfig(tmp.path, 'zh', 'paraformer-zh', models: models);
     expect(sense.selfPunctuating, isFalse);
     expect(createPunctuation(tmp.path), isNull); // punct not downloaded
 
     download(yue);
-    final yueCfg = resolveFinalConfig(tmp.path, 'yue', 'high', models: models);
+    final yueCfg = resolveFinalConfig(
+        tmp.path, 'yue', 'sensevoice-yue', models: models);
     expect(yueCfg.selfPunctuating, isFalse);
   });
 

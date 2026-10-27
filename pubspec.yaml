@@ -33,14 +33,14 @@ dependencies:
 
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
-  cupertino_icons: ^1.0.8
+  cupertino_icons: ^2.0.0
   sherpa_onnx: ^2.0.0
   record: ^7.1.2
   path_provider: ^2.1.6
   path: ^1.9.1
   shared_preferences: ^2.3.0
-  flutter_open_chinese_convert: ^0.9.0
-  share_plus: ^11.0.0
+  flutter_open_chinese_convert: ^1.0.0
+  share_plus: ^13.3.1
 
 dev_dependencies:
   flutter_test:
@@ -52,6 +52,15 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+
+flutter_launcher_icons:
+  image_path: "assets/branding/logo_icon.png"
+  android: true
+  ios: true
+  remove_alpha_ios: true
+  adaptive_icon_background: "#009688"
+  adaptive_icon_foreground: "assets/branding/logo_fg.png"
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec

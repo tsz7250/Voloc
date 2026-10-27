@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>transcript-app: speech bubble with voice waveform</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1024" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#26D0AC"/>
+      <stop offset="1" stop-color="#00796B"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="228" fill="url(#bg)"/>
+  <rect x="152" y="232" width="720" height="432" rx="120" fill="#FFFFFF"/>
+  <path d="M 340 620 L 260 770 L 470 650 Z" fill="#FFFFFF"
+        stroke="#FFFFFF" stroke-width="48" stroke-linejoin="round"/>
+  <g fill="#009688">
+    <rect x="290" y="383" width="60" height="130" rx="30"/>
+    <rect x="386" y="346" width="60" height="205" rx="30"/>
+    <rect x="482" y="308" width="60" height="280" rx="30"/>
+    <rect x="578" y="346" width="60" height="205" rx="30"/>
+    <rect x="674" y="383" width="60" height="130" rx="30"/>
+  </g>
+</svg>

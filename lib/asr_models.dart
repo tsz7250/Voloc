@@ -71,7 +71,7 @@ class DownloadFile {
 
 class DedicatedModel {
   final String id; // also the on-disk directory name
-  final String language; // 'zh' | 'en'
+  final String language; // comma-separated target languages, e.g. 'zh,yue,en'
   final String kind; // 'paraformer' | 'whisper' | 'transducer' | 'sensevoice'
   final String label;
   final String note;
@@ -98,6 +98,9 @@ class DedicatedModel {
     }
     return true;
   }
+
+  /// True when [language] is one of this model's target languages.
+  bool supports(String language) => this.language.split(',').contains(language);
 
   int get totalBytes => files.fold(0, (a, f) => a + f.sizeBytes);
 
@@ -146,6 +149,17 @@ class DedicatedModel {
             ),
             tokens: p.join(d, 'tokens.txt'),
             modelType: 'nemo_transducer',
+            numThreads: 2,
+          ),
+        );
+      case 'moonshine2': // Moonshine v2 — 輕量英文,自帶標點
+        return sherpa_onnx.OfflineRecognizerConfig(
+          model: sherpa_onnx.OfflineModelConfig(
+            moonshine: sherpa_onnx.OfflineMoonshineModelConfig(
+              encoder: p.join(d, 'encoder_model.ort'),
+              mergedDecoder: p.join(d, 'decoder_model_merged.ort'),
+            ),
+            tokens: p.join(d, 'tokens.txt'),
             numThreads: 2,
           ),
         );
@@ -220,107 +234,100 @@ const List<DedicatedModel> dedicatedModels = [
     ],
   ),
   DedicatedModel(
-    id: 'whisper-base-en',
-    language: 'en',
-    kind: 'whisper',
-    label: 'Whisper base.en',
-    note: '推薦・快・自帶標點',
-    selfPunctuating: true,
-    files: [
-      DownloadFile(
-          'whisper-base-en',
-          'base.en-encoder.int8.onnx',
-          '${_hf}whisper-base.en/resolve/main/base.en-encoder.int8.onnx',
-          29120534),
-      DownloadFile(
-          'whisper-base-en',
-          'base.en-decoder.int8.onnx',
-          '${_hf}whisper-base.en/resolve/main/base.en-decoder.int8.onnx',
-          130669978),
-      DownloadFile(
-          'whisper-base-en',
-          'base.en-tokens.txt',
-          '${_hf}whisper-base.en/resolve/main/base.en-tokens.txt',
-          835554),
-    ],
-  ),
-  DedicatedModel(
-    id: 'parakeet-v3',
+    id: 'parakeet-v2',
     language: 'en',
     kind: 'transducer',
-    label: 'Parakeet TDT v3',
+    label: 'Parakeet TDT v2',
     note: '最高準確・較大',
     files: [
       DownloadFile(
-          'parakeet-v3',
+          'parakeet-v2',
           'encoder.int8.onnx',
-          '${_hf}nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/encoder.int8.onnx',
-          652184281),
+          '${_hf}nemo-parakeet-tdt-0.6b-v2-int8/resolve/main/encoder.int8.onnx',
+          652184296),
       DownloadFile(
-          'parakeet-v3',
+          'parakeet-v2',
           'decoder.int8.onnx',
-          '${_hf}nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/decoder.int8.onnx',
-          11845275),
+          '${_hf}nemo-parakeet-tdt-0.6b-v2-int8/resolve/main/decoder.int8.onnx',
+          7257753),
       DownloadFile(
-          'parakeet-v3',
+          'parakeet-v2',
           'joiner.int8.onnx',
-          '${_hf}nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/joiner.int8.onnx',
-          6355277),
+          '${_hf}nemo-parakeet-tdt-0.6b-v2-int8/resolve/main/joiner.int8.onnx',
+          1739080),
       DownloadFile(
-          'parakeet-v3',
+          'parakeet-v2',
           'tokens.txt',
-          '${_hf}nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/tokens.txt',
-          93939),
+          '${_hf}nemo-parakeet-tdt-0.6b-v2-int8/resolve/main/tokens.txt',
+          9384),
       punctFile,
+    ],
+  ),
+  DedicatedModel(
+    id: 'moonshine-v2-en',
+    language: 'en',
+    kind: 'moonshine2',
+    label: 'Moonshine v2 英文',
+    note: '輕量・快・自帶標點',
+    selfPunctuating: true,
+    files: [
+      DownloadFile(
+          'moonshine-v2-en',
+          'encoder_model.ort',
+          'https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-en-quantized-2026-02-27/resolve/main/encoder_model.ort',
+          31326816),
+      DownloadFile(
+          'moonshine-v2-en',
+          'decoder_model_merged.ort',
+          'https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-en-quantized-2026-02-27/resolve/main/decoder_model_merged.ort',
+          109424400),
+      DownloadFile(
+          'moonshine-v2-en',
+          'tokens.txt',
+          'https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-en-quantized-2026-02-27/resolve/main/tokens.txt',
+          549350),
     ],
   ),
 ];
 
-/// The model recommended for [language] under [tier] ('high' | 'low').
-/// Returns null when the recommendation is the bundled SenseVoice (no
-/// download needed).
-DedicatedModel? modelFor(String language, String tier,
+/// The recommended model for [language] — used to preselect the wizard and to
+/// mark suggestions. Every supported language has one; never null for zh/yue/en.
+DedicatedModel? modelFor(String language,
     {List<DedicatedModel> models = dedicatedModels}) {
-  String? want;
-  if (language == 'zh') {
-    want = tier == 'high' ? 'paraformer-zh' : null;
-  } else if (language == 'yue') {
-    want = tier == 'high' ? 'sensevoice-yue' : null;
-  } else if (language == 'en') {
-    want = tier == 'high' ? 'parakeet-v3' : 'whisper-base-en';
+  final String want;
+  switch (language) {
+    case 'zh':
+      want = 'paraformer-zh';
+    case 'yue':
+      want = 'sensevoice-yue';
+    case 'en':
+      want = 'parakeet-v2';
+    default:
+      return null;
   }
-  if (want == null) return null;
   for (final m in models) {
     if (m.id == want) return m;
   }
   return null;
 }
 
-/// Pass 2 (final): the best downloaded model for the language under [tier],
-/// else the bundled SenseVoice. [tier] decides the preference order; a
-/// missing download falls through to the next option. The record's
-/// [selfPunctuating] is false for every model that needs the shared
-/// punctuation recognizer. [models] is injectable for tests.
+/// Human readable model size for listings.
+String modelSizeLabel(int bytes) {
+  final gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return '${gb.toStringAsFixed(1)} GB';
+  return '${(bytes / (1024 * 1024)).round()} MB';
+}
+
+/// Pass 2 (final): the per-language user-chosen model when downloaded, else
+/// the bundled SenseVoice. [modelId] is 'bundled' or a DedicatedModel id; a
+/// missing or incomplete download falls through to the bundled model.
+/// [models] is injectable for tests.
 ({sherpa_onnx.OfflineRecognizerConfig config, bool selfPunctuating})
-    resolveFinalConfig(String dir, String language, String tier,
+    resolveFinalConfig(String dir, String language, String modelId,
         {List<DedicatedModel> models = dedicatedModels}) {
-  final wanted = <String>[];
-  if (language == 'zh') {
-    if (tier == 'high') wanted.add('paraformer-zh');
-  } else if (language == 'yue') {
-    if (tier == 'high') wanted.add('sensevoice-yue');
-  } else if (language == 'en') {
-    if (tier == 'high') {
-      wanted
-        ..add('parakeet-v3')
-        ..add('whisper-base-en');
-    } else {
-      wanted.add('whisper-base-en');
-    }
-  }
-  for (final id in wanted) {
+  if (modelId != 'bundled') {
     for (final m in models) {
-      if (m.id == id && m.isDownloaded(dir)) {
+      if (m.id == modelId && m.isDownloaded(dir)) {
         return (config: m.buildConfig(dir), selfPunctuating: m.selfPunctuating);
       }
     }

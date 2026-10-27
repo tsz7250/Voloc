@@ -54,16 +54,15 @@ Future<void> downloadModel(
     }
 
     for (final f in model.files) {
-      final dir = Directory(p.join(modelsDir, f.dir));
-      await dir.create(recursive: true);
-      final dst = File(p.join(dir.path, f.name));
+      final dst = File(p.join(modelsDir, f.dir, f.name));
+      await Directory(dst.parent.path).create(recursive: true);
       if (dst.existsSync() && dst.lengthSync() == f.sizeBytes) {
         done += f.sizeBytes;
         report(f.name);
         continue;
       }
 
-      final tmp = File(p.join(dir.path, '${f.name}.part'));
+      final tmp = File(p.join(dst.parent.path, '${f.name}.part'));
       final request = await client.getUrl(Uri.parse(f.url));
       final response = await request.close();
       if (response.statusCode != 200) {
