@@ -3,9 +3,10 @@
 //
 // 用法（repo 根目錄執行）：
 //   dart run scripts/transcribe.dart <wav> [--lang auto|zh|en|ja|ko|yue]
-//                                        [--model <dir> --kind sensevoice|paraformer|fireRedAsr|whisper|transducer]
+//                                        [--model <dir> --kind sensevoice|paraformer|fireRedAsr|whisper|transducer|wenet-ctc|moonshine2]
 //                                        [--tokens <path>]
 //                                        [--punct <model.onnx>]
+//                                        [--out <path>]
 //
 // <wav> 需為 16kHz 單聲道 PCM WAV；其他取樣率會印警告。
 // 預設用 assets/models/sensevoice（與 app 內建相同）。
@@ -72,6 +73,7 @@ Future<void> main(List<String> args) async {
   var useVad = false;
   String? tokens;
   String? punctPath;
+  String? outPath;
 
   for (var i = 0; i < args.length; i++) {
     switch (args[i]) {
@@ -87,6 +89,8 @@ Future<void> main(List<String> args) async {
         tokens = args[++i];
       case '--punct':
         punctPath = args[++i];
+      case '--out':
+        outPath = args[++i];
       default:
         wavPath = args[i];
     }
@@ -120,7 +124,7 @@ Future<void> main(List<String> args) async {
       config: sherpa_onnx.OfflinePunctuationConfig(
         model: sherpa_onnx.OfflinePunctuationModelConfig(
           ctTransformer: punctPath,
-          numThreads: 2,
+          numThreads: 1, // 鏡像 asr_models.dart createPunctuation
           debug: false,
         ),
       ),
@@ -238,6 +242,13 @@ Future<void> main(List<String> args) async {
       '解碼 ${decodeSecs.toStringAsFixed(2)}s／'
       '音長 ${duration.toStringAsFixed(1)}s／'
       'RTF ${rtf.toStringAsFixed(2)}${rtf < 1 ? '（即時跟得上）' : '（落後）'}');
+  // 純 ASCII 效能行 — 給驅動腳本抽數值用(中文行過 console 編碼會失真)。
+  print('PERF load=${loadSecs.toStringAsFixed(2)}s decode=${decodeSecs.toStringAsFixed(2)}s '
+      'audio=${duration.toStringAsFixed(1)}s rtf=${rtf.toStringAsFixed(3)}');
+  if (outPath != null) {
+    File(outPath).writeAsStringSync(text);
+    stderr.writeln('已寫 $outPath');
+  }
 }
 
 sherpa_onnx.OfflineRecognizerConfig _senseVoiceConfig(
@@ -297,6 +308,27 @@ sherpa_onnx.OfflineRecognizerConfig _dedicatedConfig(
             model: p.join(dir, 'model.int8.onnx'),
             language: 'auto',
             useInverseTextNormalization: true,
+          ),
+          tokens: tokensPath,
+          numThreads: 2,
+        ),
+      );
+    case 'wenet-ctc': // WSYue u2pp conformer CTC — 組態鏡像 asr_models.dart
+      return sherpa_onnx.OfflineRecognizerConfig(
+        model: sherpa_onnx.OfflineModelConfig(
+          wenetCtc:
+              sherpa_onnx.OfflineWenetCtcModelConfig(
+                  model: p.join(dir, 'model.int8.onnx')),
+          tokens: tokensPath,
+          numThreads: 2,
+        ),
+      );
+    case 'moonshine2': // Moonshine v2 — 組態鏡像 asr_models.dart（自帶標點）
+      return sherpa_onnx.OfflineRecognizerConfig(
+        model: sherpa_onnx.OfflineModelConfig(
+          moonshine: sherpa_onnx.OfflineMoonshineModelConfig(
+            encoder: p.join(dir, 'encoder_model.ort'),
+            mergedDecoder: p.join(dir, 'decoder_model_merged.ort'),
           ),
           tokens: tokensPath,
           numThreads: 2,

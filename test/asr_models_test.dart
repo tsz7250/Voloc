@@ -85,9 +85,14 @@ void main() {
   );
   final models = [para, yue, parakeet, moonshine];
 
+  // The draft upgrade fixtures mirror the real DownloadFile names/sizes.
+  final draftZh2025 = draftModels.firstWhere((m) => m.id == 'draft-zh-2025');
+  final draftEnXasr = draftModels.firstWhere((m) => m.id == 'draft-en-xasr');
+
   test('modelFor returns the per-language recommendation', () {
     expect(modelFor('zh', models: models)!.id, 'funasr-nano');
-    expect(modelFor('yue', models: models), isNull); // bundled covers yue
+    expect(modelFor('yue', models: models), isNull); // fixture has no yue model
+    expect(modelFor('yue')!.id, 'wenet-yue'); // real registry
     expect(modelFor('en', models: models)!.id, 'moonshine-v2-en');
     expect(modelFor('fr', models: models), isNull);
   });
@@ -96,6 +101,30 @@ void main() {
     expect(para.supports('zh'), isTrue);
     expect(para.supports('en'), isFalse);
     expect(punctModel.supports('zh'), isFalse); // punct 永遠不匹配語言
+  });
+
+  test('yue: wenet-yue resolves to the wenet CTC config; fallback is bundled',
+      () {
+    final wenet = const DedicatedModel(
+      id: 'wenet-yue',
+      language: 'yue',
+      kind: 'wenet-ctc',
+      label: '',
+      note: '',
+      files: [
+        DownloadFile('wenet-yue', 'model.int8.onnx', 'http://x/w1', 10),
+        DownloadFile('wenet-yue', 'tokens.txt', 'http://x/w2', 5),
+      ],
+    );
+    var cfg = resolveFinalConfig(tmp.path, 'yue', 'wenet-yue',
+        models: [wenet]);
+    expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
+    expect(cfg.selfPunctuating, isFalse);
+
+    download(wenet);
+    cfg = resolveFinalConfig(tmp.path, 'yue', 'wenet-yue', models: [wenet]);
+    expect(cfg.config.model.wenetCtc.model, contains('wenet-yue'));
+    expect(cfg.selfPunctuating, isFalse);
   });
 
   test('missing download falls back to SenseVoice; download switches it', () {
@@ -197,6 +226,51 @@ void main() {
     // Downloading punct alone must not change ASR model resolution.
     final cfg = resolveFinalConfig(tmp.path, 'zh', 'high', models: models);
     expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
+  });
+
+  test('draftModelFor picks per-language upgrades; every app language covered',
+      () {
+    expect(draftModelFor('zh')!.id, 'draft-zh-2025');
+    expect(draftModelFor('en')!.id, 'draft-en-xasr');
+    expect(draftModelFor('yue')!.id, 'draft-yue-para');
+  });
+
+  test('draftConfig: bundled fallback until the upgrade is downloaded', () {
+    var cfg = draftConfig(tmp.path, language: 'zh');
+    expect(cfg.model.transducer.encoder, contains('zipformer'));
+    expect(cfg.model.modelType, 'zipformer');
+    expect(cfg.blankPenalty, 0.0);
+
+    download(draftZh2025);
+    cfg = draftConfig(tmp.path, language: 'zh');
+    expect(cfg.model.transducer.encoder, contains('draft-zh-2025'));
+    expect(cfg.model.modelType, 'zipformer2');
+    expect(cfg.blankPenalty, 0.0);
+  });
+
+  test('draftConfig: X-ASR en carries the blank penalty', () {
+    download(draftEnXasr);
+    final cfg = draftConfig(tmp.path, language: 'en');
+    expect(cfg.model.transducer.encoder, contains('draft-en-xasr'));
+    expect(cfg.blankPenalty, 1.5);
+  });
+
+  test('draftConfig: yue uses the streaming paraformer', () {
+    final yueDraft = draftModels.firstWhere((m) => m.id == 'draft-yue-para');
+    var cfg = draftConfig(tmp.path, language: 'yue');
+    expect(cfg.model.paraformer.encoder, ''); // bundled until downloaded
+
+    download(yueDraft);
+    cfg = draftConfig(tmp.path, language: 'yue');
+    expect(cfg.model.paraformer.encoder, contains('draft-yue-para'));
+    expect(cfg.model.paraformer.decoder, contains('draft-yue-para'));
+  });
+
+  test('incomplete draft download falls back to the bundled model', () {
+    touch('draft-zh-2025/encoder.int8.onnx', 10);
+    touch('draft-zh-2025/tokens.txt', 4); // wrong size
+    final cfg = draftConfig(tmp.path, language: 'zh');
+    expect(cfg.model.transducer.encoder, contains('zipformer/'));
   });
 
   mainSplitTests();

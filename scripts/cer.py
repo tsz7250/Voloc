@@ -15,6 +15,9 @@ cc = OpenCC('t2s')
 
 
 def norm_cjk(t: str) -> str:
+    # 阿拉伯數字 → 漢字(逐位):ref 常用「2026年」,模型輸出「二零二六年」,
+    # 直接剝掉非 CJK 會把 ref 的數字整段變錯(逐位近似,「10月」讀「十」仍算小差)。
+    t = re.sub(r'[0-9]', lambda m: '零一二三四五六七八九'[int(m.group())], t)
     # 漢字＋假名＋韓文（日/韓逐字比較需要）
     return re.sub(r'[^\u4e00-\u9fff\u3040-\u30ff\u31f0-\u31ff\uac00-\ud7af]',
                   '', cc.convert(t))

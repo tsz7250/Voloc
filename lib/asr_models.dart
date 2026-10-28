@@ -42,20 +42,55 @@ sherpa_onnx.VadModelConfig vadConfig(String dir) => sherpa_onnx.VadModelConfig(
       debug: false,
     );
 
-/// Pass 1 (draft): streaming zipformer bilingual zh-en, int8.
-sherpa_onnx.OnlineRecognizerConfig draftConfig(String dir) =>
-    sherpa_onnx.OnlineRecognizerConfig(
+/// Pass 1 (draft): per-language downloaded upgrade when present, else the
+/// bundled bilingual zh-en zipformer. The bundled model is also the only
+/// draft for yue — no streaming yue model exists.
+sherpa_onnx.OnlineRecognizerConfig draftConfig(String dir,
+    {String language = 'zh'}) {
+  final m = draftModelFor(language);
+  if (m != null && m.isDownloaded(dir)) {
+    // Streaming Paraformer (yue) uses a different config shape than the
+    // zipformer transducers.
+    if (m.kind == 'online-paraformer') {
+      return sherpa_onnx.OnlineRecognizerConfig(
+        model: sherpa_onnx.OnlineModelConfig(
+          paraformer: sherpa_onnx.OnlineParaformerModelConfig(
+            encoder: p.join(dir, m.id, 'encoder.int8.onnx'),
+            decoder: p.join(dir, m.id, 'decoder.int8.onnx'),
+          ),
+          tokens: p.join(dir, m.id, 'tokens.txt'),
+          numThreads: 2,
+        ),
+        blankPenalty: m.blankPenalty,
+      );
+    }
+    return sherpa_onnx.OnlineRecognizerConfig(
       model: sherpa_onnx.OnlineModelConfig(
         transducer: sherpa_onnx.OnlineTransducerModelConfig(
-          encoder: p.join(dir, 'zipformer/encoder.int8.onnx'),
-          decoder: p.join(dir, 'zipformer/decoder.onnx'),
-          joiner: p.join(dir, 'zipformer/joiner.int8.onnx'),
+          encoder: p.join(dir, m.id, 'encoder.int8.onnx'),
+          decoder: p.join(dir, m.id, 'decoder.onnx'),
+          joiner: p.join(dir, m.id, 'joiner.int8.onnx'),
         ),
-        tokens: p.join(dir, 'zipformer/tokens.txt'),
-        modelType: 'zipformer',
+        tokens: p.join(dir, m.id, 'tokens.txt'),
+        modelType: 'zipformer2',
         numThreads: 2,
       ),
+      blankPenalty: m.blankPenalty,
     );
+  }
+  return sherpa_onnx.OnlineRecognizerConfig(
+    model: sherpa_onnx.OnlineModelConfig(
+      transducer: sherpa_onnx.OnlineTransducerModelConfig(
+        encoder: p.join(dir, 'zipformer/encoder.int8.onnx'),
+        decoder: p.join(dir, 'zipformer/decoder.onnx'),
+        joiner: p.join(dir, 'zipformer/joiner.int8.onnx'),
+      ),
+      tokens: p.join(dir, 'zipformer/tokens.txt'),
+      modelType: 'zipformer',
+      numThreads: 2,
+    ),
+  );
+}
 
 // ── Downloadable dedicated (per-language) models ──
 //
@@ -81,6 +116,11 @@ class DedicatedModel {
   /// True when the model emits punctuation by itself (Whisper); every other
   /// model is paired with the shared punctuation model by default.
   final bool selfPunctuating;
+
+  /// Online draft models only: transducer blank penalty. The X-ASR int8
+  /// export falls into blank-emission loops at the default 0 — 1.5 unsticks
+  /// it (measured, build/draft-eval).
+  final double blankPenalty;
   const DedicatedModel({
     required this.id,
     required this.language,
@@ -89,6 +129,7 @@ class DedicatedModel {
     required this.note,
     required this.files,
     this.selfPunctuating = false,
+    this.blankPenalty = 0.0,
   });
 
   /// All model files (punct is optional) present with the expected size.
@@ -152,6 +193,15 @@ class DedicatedModel {
             numThreads: 2,
           ),
         );
+      case 'wenet-ctc': // WSYue-ASR u2pp conformer CTC(粵語專門,離線)
+        return sherpa_onnx.OfflineRecognizerConfig(
+          model: sherpa_onnx.OfflineModelConfig(
+            wenetCtc: sherpa_onnx.OfflineWenetCtcModelConfig(
+                model: p.join(d, 'model.int8.onnx')),
+            tokens: p.join(d, 'tokens.txt'),
+            numThreads: 2,
+          ),
+        );
       default:
         throw UnsupportedError('Unknown model kind: $kind');
     }
@@ -160,6 +210,9 @@ class DedicatedModel {
 
 const String _hf =
     'https://huggingface.co/csukuangfj/sherpa-onnx-';
+
+/// Full HF host base for non-csukuangfj repos (draft models).
+const String _hfBase = 'https://huggingface.co/';
 
 /// Shared punctuation model (CT-Transformer, zh+en) — used by every model
 /// except Whisper, which punctuates by itself.
@@ -223,6 +276,26 @@ const List<DedicatedModel> dedicatedModels = [
     ],
   ),
   DedicatedModel(
+    id: 'wenet-yue',
+    language: 'yue',
+    kind: 'wenet-ctc',
+    label: 'WSYue Conformer',
+    note: '最高準確・yue 專門訓練',
+    files: [
+      DownloadFile(
+          'wenet-yue',
+          'model.int8.onnx',
+          '${_hfBase}csukuangfj/sherpa-onnx-wenetspeech-yue-u2pp-conformer-ctc-zh-en-cantonese-int8-2025-09-10/resolve/main/model.int8.onnx',
+          134698500),
+      DownloadFile(
+          'wenet-yue',
+          'tokens.txt',
+          '${_hfBase}csukuangfj/sherpa-onnx-wenetspeech-yue-u2pp-conformer-ctc-zh-en-cantonese-int8-2025-09-10/resolve/main/tokens.txt',
+          85361),
+      punctFile,
+    ],
+  ),
+  DedicatedModel(
     id: 'parakeet-v2',
     language: 'en',
     kind: 'transducer',
@@ -281,8 +354,7 @@ const List<DedicatedModel> dedicatedModels = [
 
 /// The recommended model for [language] — used to preselect the wizard and to
 /// mark suggestions. Null when the language has no downloadable dedicated
-/// model (yue: the bundled SenseVoice already covers it and needs no
-/// download).
+/// model.
 DedicatedModel? modelFor(String language,
     {List<DedicatedModel> models = dedicatedModels}) {
   final String want;
@@ -290,7 +362,7 @@ DedicatedModel? modelFor(String language,
     case 'zh':
       want = 'funasr-nano';
     case 'yue':
-      return null; // bundled SenseVoice — same engine as the "強化" variant
+      want = 'wenet-yue'; // test_audio 實測 CER 5.4%（內建 SenseVoice 5.7%）
     case 'en':
       want = 'moonshine-v2-en';
     default:
@@ -298,6 +370,112 @@ DedicatedModel? modelFor(String language,
   }
   for (final m in models) {
     if (m.id == want) return m;
+  }
+  return null;
+}
+
+/// Pass 1 (draft) downloadable upgrades — per-language streaming models that
+/// beat the bundled bilingual zipformer (build/draft-eval, test_audio 實測:
+/// zh CER 10.7→8.6, en WER 9.5→3.1, yue CER 89.6→29.8). Auto-downloaded in
+/// the background like punctuation (no settings section); the bundled
+/// bilingual stays the fallback.
+const DedicatedModel draftZh2025 = DedicatedModel(
+  id: 'draft-zh-2025',
+  language: 'zh',
+  kind: 'online',
+  label: '草稿 zipformer 2025',
+  note: '',
+  files: [
+    DownloadFile(
+        'draft-zh-2025',
+        'encoder.int8.onnx',
+        '${_hfBase}csukuangfj/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/resolve/main/encoder.int8.onnx',
+        161141793),
+    DownloadFile(
+        'draft-zh-2025',
+        'decoder.onnx',
+        '${_hfBase}csukuangfj/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/resolve/main/decoder.onnx',
+        5165083),
+    DownloadFile(
+        'draft-zh-2025',
+        'joiner.int8.onnx',
+        '${_hfBase}csukuangfj/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/resolve/main/joiner.int8.onnx',
+        1033416),
+    DownloadFile(
+        'draft-zh-2025',
+        'tokens.txt',
+        '${_hfBase}csukuangfj/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/resolve/main/tokens.txt',
+        20628),
+  ],
+);
+
+const DedicatedModel draftEnXasr = DedicatedModel(
+  id: 'draft-en-xasr',
+  language: 'en',
+  kind: 'online',
+  label: '草稿 X-ASR',
+  note: '',
+  blankPenalty: 1.5,
+  files: [
+    DownloadFile(
+        'draft-en-xasr',
+        'encoder.int8.onnx',
+        '${_hfBase}Luigi/x-asr-zh-en-streaming-base-onnx-demo/resolve/main/encoder.int8.onnx',
+        154891398),
+    DownloadFile(
+        'draft-en-xasr',
+        'decoder.onnx',
+        '${_hfBase}Luigi/x-asr-zh-en-streaming-base-onnx-demo/resolve/main/decoder.onnx',
+        11309085),
+    DownloadFile(
+        'draft-en-xasr',
+        'joiner.int8.onnx',
+        '${_hfBase}Luigi/x-asr-zh-en-streaming-base-onnx-demo/resolve/main/joiner.int8.onnx',
+        2581422),
+    DownloadFile(
+        'draft-en-xasr',
+        'tokens.txt',
+        '${_hfBase}Luigi/x-asr-zh-en-streaming-base-onnx-demo/resolve/main/tokens.txt',
+        59240),
+  ],
+);
+
+const DedicatedModel draftYuePara = DedicatedModel(
+  id: 'draft-yue-para',
+  language: 'yue',
+  kind: 'online-paraformer',
+  label: '草稿 Paraformer 粵語',
+  note: '',
+  files: [
+    DownloadFile(
+        'draft-yue-para',
+        'encoder.int8.onnx',
+        '${_hfBase}csukuangfj/sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en/resolve/main/encoder.int8.onnx',
+        166362800),
+    DownloadFile(
+        'draft-yue-para',
+        'decoder.int8.onnx',
+        '${_hfBase}csukuangfj/sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en/resolve/main/decoder.int8.onnx',
+        72062549),
+    DownloadFile(
+        'draft-yue-para',
+        'tokens.txt',
+        '${_hfBase}csukuangfj/sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en/resolve/main/tokens.txt',
+        81289),
+  ],
+);
+
+const List<DedicatedModel> draftModels = [
+  draftZh2025,
+  draftEnXasr,
+  draftYuePara
+];
+
+/// The draft upgrade for [language] — null when none exists.
+DedicatedModel? draftModelFor(String language,
+    {List<DedicatedModel> models = draftModels}) {
+  for (final m in models) {
+    if (m.language == language) return m;
   }
   return null;
 }

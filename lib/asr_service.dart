@@ -13,9 +13,10 @@ import 'model_downloader.dart';
 
 /// Two-pass ASR engine.
 ///
-/// Pass 1 (draft): streaming zipformer runs on the VAD isolate — emits live,
-/// unpunctuated text while the user speaks. Skipped for languages the
-/// zipformer doesn't cover (ja/ko/yue).
+/// Pass 1 (draft): a per-language streaming model (downloaded upgrade) or the
+/// bundled bilingual zipformer runs on the VAD isolate — emits live,
+/// unpunctuated text while the user speaks. All app languages are covered
+/// (zh/en/yue).
 /// Pass 2 (final): on each VAD segment end, the segment's audio goes to the
 /// ASR isolate, the selected model (SenseVoice or the user-chosen dedicated
 /// model) re-transcribes it (accurate + punctuation) and the UI replaces
@@ -82,7 +83,8 @@ class AsrService extends ChangeNotifier {
   static const _prefDefaultLanguage = 'asr.default.language';
   static const _prefModelChoice = 'asr.model.';
 
-  bool get _draftSupported => language == 'zh' || language == 'en';
+  bool get _draftSupported =>
+      language == 'zh' || language == 'en' || language == 'yue';
 
   // Segment indices are monotonic across sessions; on reset we drop results
   // still in flight from before the reset. Manual segments count down from
@@ -161,6 +163,7 @@ class AsrService extends ChangeNotifier {
           uiSendPort: _vadReceivePort!.sendPort,
           modelsDir: modelsDir,
           draftEnabled: _draftSupported,
+          draftLanguage: language,
         ),
       );
       await vadReady.future.timeout(const Duration(seconds: 120));
@@ -169,6 +172,8 @@ class AsrService extends ChangeNotifier {
       // Punctuation is an automatic enhancement for every user (bundled
       // included) — fetch it in the background when missing.
       unawaited(_ensurePunctDownloaded());
+      // Same for the per-language draft upgrade — invisible, no settings UI.
+      unawaited(_ensureDraftDownloaded());
     } catch (e) {
       state = EngineState.error;
       error = '$e';
@@ -181,6 +186,20 @@ class AsrService extends ChangeNotifier {
     if (dir == null || punctModel.isDownloaded(dir)) return;
     try {
       await downloadDedicated(punctModel);
+    } catch (_) {
+      // Enhancement only — the next launch tries again.
+    }
+  }
+
+  /// Download the current language's draft upgrade in the background, then
+  /// hot-swap the running VAD isolate onto it.
+  Future<void> _ensureDraftDownloaded() async {
+    final dir = modelsDir;
+    final m = draftModelFor(language);
+    if (dir == null || m == null || m.isDownloaded(dir)) return;
+    try {
+      await downloadDedicated(m);
+      _vadSendPort?.send(_SetDraftEnabled(_draftSupported, language: language));
     } catch (_) {
       // Enhancement only — the next launch tries again.
     }
@@ -322,7 +341,7 @@ class AsrService extends ChangeNotifier {
     notifyListeners();
     _asrSendPort?.send(_RebuildFinal(
         language: language, modelId: modelChoice[language] ?? 'bundled'));
-    _vadSendPort?.send(_SetDraftEnabled(_draftSupported));
+    _vadSendPort?.send(_SetDraftEnabled(_draftSupported, language: language));
   }
 
   Future<void> setSessionScript(String value) async {
@@ -442,7 +461,11 @@ class _ResetDone {}
 
 class _SetDraftEnabled {
   final bool enabled;
-  const _SetDraftEnabled(this.enabled);
+
+  /// Session language at send time — a change makes the VAD isolate rebuild
+  /// its draft recognizer (per-language draft model when downloaded).
+  final String? language;
+  const _SetDraftEnabled(this.enabled, {this.language});
 }
 
 class _RebuildFinal {
@@ -485,11 +508,13 @@ class _VadInitRequest {
   final SendPort uiSendPort;
   final String modelsDir;
   final bool draftEnabled;
+  final String draftLanguage;
   const _VadInitRequest({
     required this.asrSegmentPort,
     required this.uiSendPort,
     required this.modelsDir,
     required this.draftEnabled,
+    required this.draftLanguage,
   });
 }
 
@@ -588,7 +613,11 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
     config: vadConfig(req.modelsDir),
     bufferSizeInSeconds: 300,
   );
-  final draftRecognizer = sherpa_onnx.OnlineRecognizer(draftConfig(req.modelsDir));
+  // Non-final: rebuilt when the draft upgrade installs or the session
+  // language changes (per-language draft model).
+  var draftRecognizer = sherpa_onnx.OnlineRecognizer(
+      draftConfig(req.modelsDir, language: req.draftLanguage));
+  var draftLanguage = req.draftLanguage;
   var draftStream = draftRecognizer.createStream();
   var draftEnabled = req.draftEnabled;
 
@@ -655,6 +684,18 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
       }
       if (message is _SetDraftEnabled) {
         draftEnabled = message.enabled;
+        final lang = message.language;
+        if (lang != null && lang != draftLanguage) {
+          // Draft upgrade installed or session language changed — rebuild.
+          draftLanguage = lang;
+          draftStream.free();
+          draftRecognizer.free();
+          draftRecognizer =
+              sherpa_onnx.OnlineRecognizer(draftConfig(req.modelsDir, language: draftLanguage));
+          draftStream = draftRecognizer.createStream();
+          lastDraftSent = '';
+          req.uiSendPort.send(_DraftText(''));
+        }
         if (!draftEnabled) {
           draftRecognizer.reset(draftStream);
           lastDraftSent = '';
