@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:transcript_app/asr_service.dart';
-import 'package:transcript_app/settings_page.dart';
+import 'package:voloc/asr_service.dart';
+import 'package:voloc/settings_page.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

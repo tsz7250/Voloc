@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.tsz7250.transcript_app"
+    namespace = "com.tsz7250.voloc"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -16,7 +16,7 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.tsz7250.transcript_app"
+        applicationId = "com.tsz7250.voloc"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         // flutter_open_chinese_convert requires API 24.

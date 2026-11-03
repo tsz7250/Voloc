@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:transcript_app/main.dart';
+import 'package:voloc/main.dart';
 
 import 'path_provider_mock.dart';
 
@@ -12,7 +12,7 @@ void main() {
     mockPathProvider();
     SharedPreferences.setMockInitialValues({'asr.onboarding.done': '1'});
 
-    await tester.pumpWidget(const TranscriptApp());
+    await tester.pumpWidget(const VolocApp());
     await tester.pumpAndSettle();
 
     // Home is the conversation list (empty at first).
@@ -45,7 +45,7 @@ void main() {
     mockPathProvider();
     SharedPreferences.setMockInitialValues({});
 
-    await tester.pumpWidget(const TranscriptApp());
+    await tester.pumpWidget(const VolocApp());
     await tester.pumpAndSettle();
 
     expect(find.text('歡迎使用即時轉錄'), findsOneWidget);
@@ -64,7 +64,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    await tester.pumpWidget(const TranscriptApp());
+    await tester.pumpWidget(const VolocApp());
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('新增對話'));

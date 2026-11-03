@@ -1,4 +1,4 @@
-package com.tsz7250.transcript_app
+package com.tsz7250.voloc
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -12,7 +12,7 @@ import android.os.IBinder
 
 /// Foreground service that keeps the process (and the microphone) alive
 /// while a recording continues in the background. Started and stopped from
-/// Dart through the transcript_app/recording_service MethodChannel.
+/// Dart through the voloc/recording_service MethodChannel.
 class RecordingService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -53,7 +53,7 @@ class RecordingService : Service() {
     }
 
     companion object {
-        const val ACTION_STOP = "com.tsz7250.transcript_app.action.STOP"
+        const val ACTION_STOP = "com.tsz7250.voloc.action.STOP"
         private const val CHANNEL_ID = "recording"
         private const val NOTIFICATION_ID = 1
     }

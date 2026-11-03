@@ -2,9 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:transcript_app/asr_service.dart';
-import 'package:transcript_app/recording_page.dart';
-import 'package:transcript_app/transcript_store.dart';
+import 'package:voloc/asr_service.dart';
+import 'package:voloc/recording_page.dart';
+import 'package:voloc/transcript_store.dart';
 
 import 'path_provider_mock.dart';
 

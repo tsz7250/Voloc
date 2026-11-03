@@ -4,7 +4,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <application
-        android:label="即時轉錄"
+        android:label="Voloc"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

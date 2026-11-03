@@ -20,7 +20,7 @@ import 'transcript_store.dart';
 /// Android foreground service that keeps the mic alive while recording runs
 /// in the background; a no-op stub elsewhere.
 const MethodChannel _recordingService =
-    MethodChannel('transcript_app/recording_service');
+    MethodChannel('voloc/recording_service');
 
 class TranscriptScreen extends StatefulWidget {
   final AsrService asr;

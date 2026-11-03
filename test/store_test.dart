@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:transcript_app/transcript_store.dart';
+import 'package:voloc/transcript_store.dart';
 
 import 'path_provider_mock.dart';
 

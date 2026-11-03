@@ -6,8 +6,8 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
-import 'package:transcript_app/asr_models.dart';
-import 'package:transcript_app/asr_service.dart';
+import 'package:voloc/asr_models.dart';
+import 'package:voloc/asr_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

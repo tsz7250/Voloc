@@ -1,4 +1,4 @@
-package com.tsz7250.transcript_app
+package com.tsz7250.voloc
 
 import android.content.Intent
 import android.os.Build
@@ -38,6 +38,6 @@ class MainActivity : FlutterActivity() {
     }
 
     private companion object {
-        const val RECORDING_CHANNEL = "transcript_app/recording_service"
+        const val RECORDING_CHANNEL = "voloc/recording_service"
     }
 }

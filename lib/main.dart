@@ -7,10 +7,10 @@ import 'history_page.dart';
 /// isolates are reclaimed when the process exits.
 final AsrService kAsr = AsrService();
 
-void main() => runApp(const TranscriptApp());
+void main() => runApp(const VolocApp());
 
-class TranscriptApp extends StatelessWidget {
-  const TranscriptApp({super.key});
+class VolocApp extends StatelessWidget {
+  const VolocApp({super.key});
 
   @override
   Widget build(BuildContext context) {
