@@ -103,8 +103,7 @@ void main() {
     expect(punctModel.supports('zh'), isFalse); // punct 永遠不匹配語言
   });
 
-  test('yue: wenet-yue resolves to the wenet CTC config; fallback is bundled',
-      () {
+  test('yue: wenet-yue resolves to the wenet CTC config; null before it', () {
     final wenet = const DedicatedModel(
       id: 'wenet-yue',
       language: 'yue',
@@ -116,44 +115,41 @@ void main() {
         DownloadFile('wenet-yue', 'tokens.txt', 'http://x/w2', 5),
       ],
     );
-    var cfg = resolveFinalConfig(tmp.path, 'yue', 'wenet-yue',
-        models: [wenet]);
-    expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
-    expect(cfg.selfPunctuating, isFalse);
+    expect(resolveFinalConfig(tmp.path, 'yue', 'wenet-yue', models: [wenet]),
+        isNull);
 
     download(wenet);
-    cfg = resolveFinalConfig(tmp.path, 'yue', 'wenet-yue', models: [wenet]);
-    expect(cfg.config.model.wenetCtc.model, contains('wenet-yue'));
+    final cfg =
+        resolveFinalConfig(tmp.path, 'yue', 'wenet-yue', models: [wenet])!;
+    expect(cfg.config!.model.wenetCtc.model, contains('wenet-yue'));
     expect(cfg.selfPunctuating, isFalse);
   });
 
-  test('missing download falls back to SenseVoice; download switches it', () {
-    var cfg =
-        resolveFinalConfig(tmp.path, 'zh', 'paraformer-zh', models: models);
-    expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
-    expect(cfg.config.model.senseVoice.language, 'zh');
-    expect(cfg.selfPunctuating, isFalse);
+  test('missing download yields null; download switches it', () {
+    expect(resolveFinalConfig(tmp.path, 'zh', 'paraformer-zh', models: models),
+        isNull);
 
     download(para);
-    cfg = resolveFinalConfig(tmp.path, 'zh', 'paraformer-zh', models: models);
-    expect(cfg.config.model.paraformer.model, contains('paraformer-zh'));
+    final cfg =
+        resolveFinalConfig(tmp.path, 'zh', 'paraformer-zh', models: models)!;
+    expect(cfg.config!.model.paraformer.model, contains('paraformer-zh'));
     expect(cfg.selfPunctuating, isFalse);
   });
 
-  test('explicit bundled choice ignores downloaded models', () {
+  test("legacy 'bundled' choice falls to a downloaded same-language model", () {
     download(para);
-    final cfg = resolveFinalConfig(tmp.path, 'zh', 'bundled', models: models);
-    expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
+    final cfg = resolveFinalConfig(tmp.path, 'zh', 'bundled', models: models)!;
+    expect(cfg.config!.model.paraformer.model, contains('paraformer-zh'));
   });
 
-  test('zh: funasr-nano resolves to the FFI path; missing download falls back',
+  test('zh: funasr-nano resolves to the FFI path; missing download is null',
       () {
-    var cfg = resolveFinalConfig(tmp.path, 'zh', 'funasr-nano', models: models);
-    expect(cfg.funasr, isFalse); // not downloaded yet
-    expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
+    expect(resolveFinalConfig(tmp.path, 'zh', 'funasr-nano', models: models),
+        isNull);
 
     download(yue); // yue fixture now is the funasr-nano model
-    cfg = resolveFinalConfig(tmp.path, 'zh', 'funasr-nano', models: models);
+    final cfg =
+        resolveFinalConfig(tmp.path, 'zh', 'funasr-nano', models: models)!;
     expect(cfg.funasr, isTrue);
     expect(cfg.selfPunctuating, isTrue);
   });
@@ -163,57 +159,59 @@ void main() {
     download(parakeet);
     download(moonshine);
     var cfg = resolveFinalConfig(
-        tmp.path, 'en', 'moonshine-v2-en', models: models);
-    expect(cfg.config.model.moonshine.mergedDecoder,
+        tmp.path, 'en', 'moonshine-v2-en', models: models)!;
+    expect(cfg.config!.model.moonshine.mergedDecoder,
         contains('moonshine-v2-en'));
     expect(cfg.selfPunctuating, isTrue); // Moonshine needs no punct model
 
-    cfg = resolveFinalConfig(tmp.path, 'en', 'parakeet-v2', models: models);
-    expect(cfg.config.model.transducer.encoder, contains('parakeet-v2'));
+    cfg = resolveFinalConfig(tmp.path, 'en', 'parakeet-v2', models: models)!;
+    expect(cfg.config!.model.transducer.encoder, contains('parakeet-v2'));
     expect(cfg.selfPunctuating, isFalse);
   });
 
-  test('missing moonshine download falls back to SenseVoice(en)', () {
-    final cfg = resolveFinalConfig(
-        tmp.path, 'en', 'moonshine-v2-en', models: models);
-    expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
+  test('missing moonshine download yields null (en)', () {
+    expect(
+        resolveFinalConfig(
+            tmp.path, 'en', 'moonshine-v2-en', models: models),
+        isNull);
   });
 
   test('en: chosen-but-missing model falls back to another downloaded en model',
       () {
     download(moonshine);
     final cfg = resolveFinalConfig(
-        tmp.path, 'en', 'parakeet-v2', models: models);
-    expect(cfg.config.model.moonshine.mergedDecoder,
+        tmp.path, 'en', 'parakeet-v2', models: models)!;
+    expect(cfg.config!.model.moonshine.mergedDecoder,
         contains('moonshine-v2-en'));
     expect(cfg.funasr, isFalse);
   });
 
   test('en: persisted bundled choice resolves to the recommended model', () {
     download(moonshine);
-    final cfg = resolveFinalConfig(tmp.path, 'en', 'bundled', models: models);
-    expect(cfg.config.model.moonshine.mergedDecoder,
+    final cfg =
+        resolveFinalConfig(tmp.path, 'en', 'bundled', models: models)!;
+    expect(cfg.config!.model.moonshine.mergedDecoder,
         contains('moonshine-v2-en'));
   });
 
   test('incomplete download (wrong size) is ignored', () {
     touch('paraformer-zh/model.int8.onnx', 10);
     touch('paraformer-zh/tokens.txt', 4); // wrong size
-    final cfg =
-        resolveFinalConfig(tmp.path, 'zh', 'paraformer-zh', models: models);
-    expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
+    expect(resolveFinalConfig(tmp.path, 'zh', 'paraformer-zh', models: models),
+        isNull);
   });
 
   test('self-punctuating models are exempt from the punct model', () {
     // No punct file on disk -> null either way (no native call needed).
-    final sense =
-        resolveFinalConfig(tmp.path, 'zh', 'paraformer-zh', models: models);
-    expect(sense.selfPunctuating, isFalse);
+    download(para);
+    final paraCfg =
+        resolveFinalConfig(tmp.path, 'zh', 'paraformer-zh', models: models)!;
+    expect(paraCfg.selfPunctuating, isFalse);
     expect(createPunctuation(tmp.path), isNull); // punct not downloaded
 
     download(yue);
     final nanoCfg =
-        resolveFinalConfig(tmp.path, 'zh', 'funasr-nano', models: models);
+        resolveFinalConfig(tmp.path, 'zh', 'funasr-nano', models: models)!;
     expect(nanoCfg.selfPunctuating, isTrue);
   });
 
@@ -224,8 +222,7 @@ void main() {
     touch('punct/model.onnx', punctFile.sizeBytes);
     expect(punctModel.isDownloaded(tmp.path), isTrue);
     // Downloading punct alone must not change ASR model resolution.
-    final cfg = resolveFinalConfig(tmp.path, 'zh', 'high', models: models);
-    expect(cfg.config.model.senseVoice.model, contains('sensevoice'));
+    expect(resolveFinalConfig(tmp.path, 'zh', 'high', models: models), isNull);
   });
 
   test('draftModelFor picks per-language upgrades; every app language covered',
@@ -235,14 +232,11 @@ void main() {
     expect(draftModelFor('yue')!.id, 'draft-yue-para');
   });
 
-  test('draftConfig: bundled fallback until the upgrade is downloaded', () {
-    var cfg = draftConfig(tmp.path, language: 'zh');
-    expect(cfg.model.transducer.encoder, contains('zipformer'));
-    expect(cfg.model.modelType, 'zipformer');
-    expect(cfg.blankPenalty, 0.0);
+  test('draftConfig: null until the upgrade is downloaded', () {
+    expect(draftConfig(tmp.path, language: 'zh'), isNull);
 
     download(draftZh2025);
-    cfg = draftConfig(tmp.path, language: 'zh');
+    final cfg = draftConfig(tmp.path, language: 'zh')!;
     expect(cfg.model.transducer.encoder, contains('draft-zh-2025'));
     expect(cfg.model.modelType, 'zipformer2');
     expect(cfg.blankPenalty, 0.0);
@@ -250,27 +244,25 @@ void main() {
 
   test('draftConfig: X-ASR en carries the blank penalty', () {
     download(draftEnXasr);
-    final cfg = draftConfig(tmp.path, language: 'en');
+    final cfg = draftConfig(tmp.path, language: 'en')!;
     expect(cfg.model.transducer.encoder, contains('draft-en-xasr'));
     expect(cfg.blankPenalty, 1.5);
   });
 
   test('draftConfig: yue uses the streaming paraformer', () {
     final yueDraft = draftModels.firstWhere((m) => m.id == 'draft-yue-para');
-    var cfg = draftConfig(tmp.path, language: 'yue');
-    expect(cfg.model.paraformer.encoder, ''); // bundled until downloaded
+    expect(draftConfig(tmp.path, language: 'yue'), isNull);
 
     download(yueDraft);
-    cfg = draftConfig(tmp.path, language: 'yue');
+    final cfg = draftConfig(tmp.path, language: 'yue')!;
     expect(cfg.model.paraformer.encoder, contains('draft-yue-para'));
     expect(cfg.model.paraformer.decoder, contains('draft-yue-para'));
   });
 
-  test('incomplete draft download falls back to the bundled model', () {
+  test('incomplete draft download yields no draft', () {
     touch('draft-zh-2025/encoder.int8.onnx', 10);
     touch('draft-zh-2025/tokens.txt', 4); // wrong size
-    final cfg = draftConfig(tmp.path, language: 'zh');
-    expect(cfg.model.transducer.encoder, contains('zipformer/'));
+    expect(draftConfig(tmp.path, language: 'zh'), isNull);
   });
 
   mainSplitTests();

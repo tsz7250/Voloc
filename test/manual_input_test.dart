@@ -3,17 +3,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:voloc/asr_service.dart';
+import 'package:voloc/l10n/app_localizations.dart';
 import 'package:voloc/recording_page.dart';
 import 'package:voloc/transcript_store.dart';
 
+import 'helpers.dart';
 import 'path_provider_mock.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   Widget page(AsrService asr, {String? initialPath}) =>
-      MaterialApp(
-        home: TranscriptScreen(asr: asr, initialPath: initialPath),
+      localizedApp(
+        TranscriptScreen(asr: asr, initialPath: initialPath),
       );
 
   // Type into the document editor, then blur — the blur commits the whole
@@ -87,6 +89,9 @@ void main() {
 
     await tester.pumpWidget(MaterialApp(
       navigatorKey: navKey,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      locale: const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant'),
       home: const Scaffold(body: Center(child: Text('home'))),
     ));
     navKey.currentState!.push(MaterialPageRoute(

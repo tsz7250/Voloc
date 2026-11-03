@@ -4,10 +4,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'asr_service.dart';
 import 'conversation_setup.dart';
+import 'l10n/app_localizations.dart';
 import 'onboarding.dart';
 import 'recording_page.dart';
 import 'settings_page.dart';
 import 'transcript_store.dart';
+import 'ui_common.dart';
 
 /// Home: conversation history grouped by date, with search, rename, share
 /// and delete; the FAB starts a new conversation via the setup page.
@@ -119,29 +121,24 @@ class _HistoryPageState extends State<HistoryPage> {
       for (final e in _filtered)
         if (_selected.contains(e.path)) XFile(e.path),
     ];
-    SharePlus.instance
-        .share(ShareParams(files: files, text: '${files.length} 個對話'));
+    SharePlus.instance.share(ShareParams(
+        files: files,
+        text: AppLocalizations.of(context)!.sharedCount(files.length)));
   }
 
   Future<void> _batchDelete() async {
     final n = _selected.length;
     if (n == 0) return;
-    final ok = await showDialog<bool>(
+    final l10n = AppLocalizations.of(context)!;
+    final ok = await showConfirmDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text('刪除 $n 個對話？'),
-        content: const Text('將從裝置移除，無法復原。'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消')),
-          TextButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('刪除')),
-        ],
-      ),
+      title: l10n.deleteManyTitle(n),
+      body: l10n.deleteManyBody,
+      confirmLabel: l10n.delete,
+      cancelLabel: l10n.cancel,
+      destructive: true,
     );
-    if (ok != true) return;
+    if (!ok) return;
     for (final path in List.of(_selected)) {
       _store.delete(path);
     }
@@ -150,22 +147,15 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   Future<bool> _confirmDelete(ConversationEntry e) async {
-    final ok = await showDialog<bool>(
+    final l10n = AppLocalizations.of(context)!;
+    return showConfirmDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('刪除這次對話？'),
-        content: Text('「${e.title}」將從裝置移除，無法復原。'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消')),
-          TextButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('刪除')),
-        ],
-      ),
+      title: l10n.deleteOneTitle,
+      body: l10n.deleteOneBody(e.title),
+      confirmLabel: l10n.delete,
+      cancelLabel: l10n.cancel,
+      destructive: true,
     );
-    return ok == true;
   }
 
   Future<void> _delete(ConversationEntry e) async {
@@ -175,11 +165,12 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   Future<void> _rename(ConversationEntry e) async {
+    final l10n = AppLocalizations.of(context)!;
     final ctrl = TextEditingController(text: e.title);
     final name = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('重新命名'),
+        title: Text(l10n.rename),
         content: TextField(
           controller: ctrl,
           autofocus: true,
@@ -188,10 +179,10 @@ class _HistoryPageState extends State<HistoryPage> {
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context),
-              child: const Text('取消')),
+              child: Text(l10n.cancel)),
           TextButton(
               onPressed: () => Navigator.pop(context, ctrl.text),
-              child: const Text('儲存')),
+              child: Text(l10n.save)),
         ],
       ),
     );
@@ -212,45 +203,48 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   String _bucketLabel(DateTime d) {
+    final l10n = AppLocalizations.of(context)!;
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final day = DateTime(d.year, d.month, d.day);
     final diff = today.difference(day).inDays;
-    if (diff <= 0) return '今天';
-    if (diff == 1) return '昨天';
-    if (diff < 7) return '本週';
-    return '更早';
+    if (diff <= 0) return l10n.today;
+    if (diff == 1) return l10n.yesterday;
+    if (diff < 7) return l10n.thisWeek;
+    return l10n.earlier;
   }
 
   String _relativeDate(DateTime d) {
+    final l10n = AppLocalizations.of(context)!;
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final day = DateTime(d.year, d.month, d.day);
     final diff = today.difference(day).inDays;
     final hhmm =
         '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
-    if (diff <= 0) return '今天 $hhmm';
-    if (diff == 1) return '昨天 $hhmm';
+    if (diff <= 0) return l10n.todayAt(hhmm);
+    if (diff == 1) return l10n.yesterdayAt(hhmm);
     return '${d.year}-${d.month.toString().padLeft(2, '0')}-'
         '${d.day.toString().padLeft(2, '0')}';
   }
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     final entries = _filtered;
     return Scaffold(
       appBar: _selecting
           ? AppBar(
               leading: IconButton(
                 icon: const Icon(Icons.close),
-                tooltip: '退出多選',
+                tooltip: l10n.exitSelection,
                 onPressed: _exitSelecting,
               ),
-              title: Text('已選 ${_selected.length}'),
+              title: Text(l10n.selectedCount(_selected.length)),
               actions: [
                 IconButton(
                   icon: Icon(_allSelected ? Icons.deselect : Icons.select_all),
-                  tooltip: _allSelected ? '取消全選' : '全選',
+                  tooltip: _allSelected ? l10n.deselectAll : l10n.selectAll,
                   onPressed: _toggleSelectAll,
                 ),
                 const SizedBox(width: 8),
@@ -261,26 +255,27 @@ class _HistoryPageState extends State<HistoryPage> {
                   ? TextField(
                       controller: _searchCtrl,
                       autofocus: true,
-                      decoration: const InputDecoration(
-                          hintText: '搜尋對話', border: InputBorder.none),
+                      decoration: InputDecoration(
+                          hintText: l10n.searchHint,
+                          border: InputBorder.none),
                       onChanged: (_) => setState(() {}),
                     )
-                  : const Text('對話記錄'),
+                  : Text(l10n.historyTitle),
               actions: [
                 IconButton(
                   icon:
                       Icon(_searching ? Icons.close : Icons.search_outlined),
-                  tooltip: '搜尋',
+                  tooltip: l10n.search,
                   onPressed: _toggleSearch,
                 ),
                 IconButton(
                   icon: const Icon(Icons.checklist),
-                  tooltip: '選取',
+                  tooltip: l10n.select,
                   onPressed: _toggleSelecting,
                 ),
                 IconButton(
                   icon: const Icon(Icons.settings_outlined),
-                  tooltip: '設定',
+                  tooltip: l10n.settings,
                   onPressed: () {
                     Navigator.of(context).push(
                       MaterialPageRoute(
@@ -300,7 +295,7 @@ class _HistoryPageState extends State<HistoryPage> {
               final downloads = widget.asr.downloads.values.toList();
               if (downloads.isEmpty) return const SizedBox.shrink();
               final p = downloads.first;
-              return LinearProgressIndicator(
+              return RoundedProgress(
                   value: p.fraction <= 0 ? null : p.fraction);
             },
           ),
@@ -316,7 +311,7 @@ class _HistoryPageState extends State<HistoryPage> {
                     child: FilledButton.tonalIcon(
                       onPressed: _selected.isEmpty ? null : _batchShare,
                       icon: const Icon(Icons.share_outlined),
-                      label: Text('分享（${_selected.length}）'),
+                      label: Text(l10n.shareCount(_selected.length)),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -330,7 +325,7 @@ class _HistoryPageState extends State<HistoryPage> {
                       ),
                       onPressed: _selected.isEmpty ? null : _batchDelete,
                       icon: const Icon(Icons.delete_outline),
-                      label: Text('刪除（${_selected.length}）'),
+                      label: Text(l10n.deleteCount(_selected.length)),
                     ),
                   ),
                 ]),
@@ -348,34 +343,40 @@ class _HistoryPageState extends State<HistoryPage> {
           _reload(); // a new conversation may have been recorded
         },
         icon: const Icon(Icons.mic_rounded),
-        label: const Text('新增對話'),
+        label: Text(l10n.newConversation),
       ),
     );
   }
 
   Widget _buildList(List<ConversationEntry> entries) {
+    final scheme = Theme.of(context).colorScheme;
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }
     if (_entries.isEmpty) {
-      return const Center(
+      final l10n = AppLocalizations.of(context)!;
+      return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.graphic_eq_rounded, size: 56, color: Colors.grey),
-            SizedBox(height: 12),
-            Text('還沒有對話紀錄', style: TextStyle(color: Colors.grey)),
-            SizedBox(height: 4),
-            Text('按右下角「新增對話」開始',
-                style: TextStyle(color: Colors.grey, fontSize: 13)),
+            Icon(Icons.graphic_eq_rounded, size: 56, color: scheme.primary),
+            const SizedBox(height: 12),
+            Text(l10n.emptyHistory,
+                style: TextStyle(color: scheme.onSurface)),
+            const SizedBox(height: 4),
+            Text(l10n.emptyHistoryHint,
+                style:
+                    TextStyle(color: scheme.onSurfaceVariant, fontSize: 13)),
           ],
         ),
       );
     }
     if (entries.isEmpty) {
       return Center(
-        child: Text('找不到符合「${_searchCtrl.text.trim()}」的對話',
-            style: const TextStyle(color: Colors.grey)),
+        child: Text(
+            AppLocalizations.of(context)!
+                .searchNoMatch(_searchCtrl.text.trim()),
+            style: TextStyle(color: scheme.onSurfaceVariant)),
       );
     }
     final children = <Widget>[];
@@ -430,18 +431,18 @@ class _HistoryPageState extends State<HistoryPage> {
             if (!_selecting)
               PopupMenuButton<String>(
                 icon: const Icon(Icons.more_vert, size: 20),
-                tooltip: '更多',
+                tooltip: AppLocalizations.of(context)!.more,
                 onSelected: (v) {
                   if (v == 'rename') _rename(e);
                   if (v == 'share') _share(e);
                   if (v == 'delete') _delete(e);
                 },
-                itemBuilder: (_) => const [
+                itemBuilder: (_) => [
                   PopupMenuItem(
                     value: 'rename',
                     child: ListTile(
-                      leading: Icon(Icons.edit_outlined),
-                      title: Text('重新命名'),
+                      leading: const Icon(Icons.edit_outlined),
+                      title: Text(AppLocalizations.of(context)!.rename),
                       contentPadding: EdgeInsets.zero,
                       visualDensity: VisualDensity.compact,
                     ),
@@ -449,8 +450,8 @@ class _HistoryPageState extends State<HistoryPage> {
                   PopupMenuItem(
                     value: 'share',
                     child: ListTile(
-                      leading: Icon(Icons.share_outlined),
-                      title: Text('分享'),
+                      leading: const Icon(Icons.share_outlined),
+                      title: Text(AppLocalizations.of(context)!.share),
                       contentPadding: EdgeInsets.zero,
                       visualDensity: VisualDensity.compact,
                     ),
@@ -458,8 +459,8 @@ class _HistoryPageState extends State<HistoryPage> {
                   PopupMenuItem(
                     value: 'delete',
                     child: ListTile(
-                      leading: Icon(Icons.delete_outline),
-                      title: Text('刪除'),
+                      leading: const Icon(Icons.delete_outline),
+                      title: Text(AppLocalizations.of(context)!.delete),
                       contentPadding: EdgeInsets.zero,
                       visualDensity: VisualDensity.compact,
                     ),
@@ -479,13 +480,13 @@ class _HistoryPageState extends State<HistoryPage> {
         ],
         const SizedBox(height: 8),
         Text(
-          '$chars 字 · ${_relativeDate(e.modified)}',
+          AppLocalizations.of(context)!.entryMeta(chars, _relativeDate(e.modified)),
           style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
         ),
       ],
     );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
       child: Dismissible(
         key: ValueKey(e.path),
         // Swipe-to-delete conflicts with selection taps — disabled in batch mode.

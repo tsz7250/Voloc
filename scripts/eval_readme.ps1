@@ -33,7 +33,12 @@ $rows = @(
   @{ id = 'en-moonshine';    tool = 'sherpa';  wav = '16k-eng.wav'; ref = 'eng.txt'; readme = 'WER 6.56%';  rrtf = '0.06'; args = @('--model', "$models\moonshine-v2-en", '--kind', 'moonshine2') },
   @{ id = 'zh-draft';        tool = 'stream';  wav = '16k-ch.wav';  ref = 'ch.txt';  readme = 'CER 8.6%';   rrtf = '0.09'; args = @('--model', "$models\draft-zh-2025", '--model-type', 'zipformer2') },
   @{ id = 'en-draft';        tool = 'stream';  wav = '16k-eng.wav'; ref = 'eng.txt'; readme = 'WER 3.0%';   rrtf = '0.04'; args = @('--model', "$models\draft-en-xasr", '--model-type', 'zipformer2', '--blank-penalty', '1.5') },
-  @{ id = 'yue-draft';       tool = 'stream';  wav = '16k-yue.wav'; ref = 'yue.txt'; readme = 'CER 27.2%';  rrtf = '0.07'; args = @('--model', "$models\draft-yue-para", '--kind', 'paraformer') }
+  @{ id = 'yue-draft';       tool = 'stream';  wav = '16k-yue.wav'; ref = 'yue.txt'; readme = 'CER 27.2%';  rrtf = '0.07'; args = @('--model', "$models\draft-yue-para", '--kind', 'paraformer') },
+  # ── 內建 zipformer 換 small 版評估（build/draft-eval 後續）──
+  @{ id = 'zh-draft-mob';    tool = 'stream';  wav = '16k-ch.wav';  ref = 'ch.txt';  readme = 'CER ?%';     rrtf = '?';    args = @('--model', "$models\zipformer", '--model-type', 'zipformer') },
+  @{ id = 'en-draft-mob';    tool = 'stream';  wav = '16k-eng.wav'; ref = 'eng.txt'; readme = 'WER ?%';     rrtf = '?';    args = @('--model', "$models\zipformer", '--model-type', 'zipformer') },
+  @{ id = 'zh-draft-small';  tool = 'stream';  wav = '16k-ch.wav';  ref = 'ch.txt';  readme = 'CER ?%';     rrtf = '?';    args = @('--model', "$models\draft-small", '--model-type', 'zipformer') },
+  @{ id = 'en-draft-small';  tool = 'stream';  wav = '16k-eng.wav'; ref = 'eng.txt'; readme = 'WER ?%';     rrtf = '?';    args = @('--model', "$models\draft-small", '--model-type', 'zipformer') }
 )
 
 $results = @()

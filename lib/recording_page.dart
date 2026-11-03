@@ -8,7 +8,9 @@ import 'package:record/record.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'asr_service.dart';
-import 'conversation_setup.dart' show languageOptions;
+import 'conversation_setup.dart'
+    show languageValues, transcriptLanguageLabel;
+import 'l10n/app_localizations.dart';
 import 'settings_page.dart';
 import 'transcript_store.dart';
 
@@ -285,18 +287,19 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     return out;
   }
 
-  String get _title => widget.initialTitle ?? '新對話';
+  String get _title =>
+      widget.initialTitle ?? AppLocalizations.of(context)!.newConversationTitle;
 
   String get _elapsed {
     final s = _watch.elapsedMilliseconds ~/ 1000;
     return '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
   }
 
-  String get _quickPickerLabel {
+  String _quickPickerLabel(AppLocalizations l10n) {
     if (_asr.language == 'en') return 'EN';
     const short = {'zh': '中', 'yue': '粵'};
     return '${short[_asr.language] ?? _asr.language}'
-        '・${_asr.script == 'traditional' ? '繁' : '簡'}';
+        '・${_asr.script == 'traditional' ? l10n.scriptShortTraditional : l10n.scriptShortSimplified}';
   }
 
   Future<void> _showQuickPicker() async {
@@ -342,18 +345,19 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   /// for the trailing segment to decode + save before leaving — otherwise
   /// the last open segment would be lost.
   Future<void> _confirmExit() async {
+    final l10n = AppLocalizations.of(context)!;
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('結束並儲存？'),
-        content: const Text('停止錄音，等最後一段辨識完並存檔後離開。'),
+        title: Text(l10n.exitAndSaveTitle),
+        content: Text(l10n.exitAndSaveBody),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: const Text('繼續錄音')),
+              child: Text(l10n.keepRecording)),
           FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              child: const Text('結束並儲存')),
+              child: Text(l10n.exitAndSave)),
         ],
       ),
     );
@@ -368,6 +372,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   }
 
   Widget _scaffold() {
+    final l10n = AppLocalizations.of(context)!;
     return Scaffold(
       appBar: AppBar(
         title: Text(_title),
@@ -382,7 +387,9 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                     width: 10,
                     height: 10,
                     decoration: BoxDecoration(
-                      color: _asr.isSpeech ? Colors.redAccent : Colors.grey,
+                      color: _asr.isSpeech
+                          ? Colors.redAccent
+                          : Theme.of(context).colorScheme.outline,
                       shape: BoxShape.circle,
                     ),
                   ),
@@ -392,13 +399,13 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
               ),
             ),
           ActionChip(
-            label: Text(_quickPickerLabel),
-            tooltip: '本次對話的語言與輸出文字',
+            label: Text(_quickPickerLabel(l10n)),
+            tooltip: l10n.sessionLanguageTooltip,
             onPressed: _showQuickPicker,
           ),
           IconButton(
             icon: const Icon(Icons.settings_outlined),
-            tooltip: '設定',
+            tooltip: l10n.settings,
             onPressed: () {
               Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => SettingsPage(asr: _asr)),
@@ -408,7 +415,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
           if (_savePath != null)
             IconButton(
               icon: const Icon(Icons.share_outlined),
-              tooltip: '分享',
+              tooltip: l10n.share,
               onPressed: () => SharePlus.instance.share(
                   ShareParams(files: [XFile(_savePath!)], text: _title)),
             ),
@@ -416,7 +423,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
         ],
       ),
       body: _asr.state == EngineState.error
-          ? Center(child: Text('初始化失敗：${_asr.error}'))
+          ? Center(child: Text(l10n.initFailed('${_asr.error}')))
           : Center(
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 600),
@@ -435,10 +442,10 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                               textAlignVertical: TextAlignVertical.top,
                               style: const TextStyle(fontSize: 17, height: 1.5),
                               onChanged: (_) => _docDirty = true,
-                              decoration: const InputDecoration(
-                                hintText: '直接輸入，或按麥克風開始',
+                              decoration: InputDecoration(
+                                hintText: l10n.docHint,
                                 border: InputBorder.none,
-                                contentPadding: EdgeInsets.all(16),
+                                contentPadding: const EdgeInsets.all(16),
                               ),
                             ),
                     ),
@@ -465,6 +472,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   /// A jump-to-latest button appears when the user has scrolled away from
   /// the bottom; tapping it resumes auto-follow.
   Widget _liveTranscript() {
+    final scheme = Theme.of(context).colorScheme;
     return NotificationListener<UserScrollNotification>(
       onNotification: (n) {
         _onUserScroll(n);
@@ -490,7 +498,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                         fontSize: 17,
                         height: 1.5,
                         fontStyle: FontStyle.italic,
-                        color: Colors.grey.shade500,
+                        color: scheme.onSurfaceVariant,
                       ),
                     ),
                   );
@@ -503,7 +511,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                     style: TextStyle(
                       fontSize: 17,
                       height: 1.5,
-                      color: pending ? Colors.grey : Colors.white,
+                      color: pending ? scheme.onSurfaceVariant : scheme.onSurface,
                     ),
                   ),
                 );
@@ -517,7 +525,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                     fontSize: 17,
                     height: 1.5,
                     fontStyle: FontStyle.italic,
-                    color: Colors.grey.shade500,
+                    color: scheme.onSurfaceVariant,
                   ),
                 ),
               );
@@ -529,7 +537,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
               bottom: 16,
               child: FloatingActionButton.small(
                 heroTag: null,
-                tooltip: '跳到最新',
+                tooltip: AppLocalizations.of(context)!.jumpToLatest,
                 onPressed: () {
                   setState(() => _wasAtBottom = true);
                   _animateToEnd();
@@ -575,6 +583,7 @@ class _QuickPickerSheetState extends State<_QuickPickerSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     final en = _asr.language == 'en';
     return SafeArea(
       child: ConstrainedBox(
@@ -585,54 +594,57 @@ class _QuickPickerSheetState extends State<_QuickPickerSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 16, 16, 4),
-                child: Text('轉錄語言（本次對話）',
-                    style:
-                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+                child: Text(l10n.sessionLanguage,
+                    style: const TextStyle(
+                        fontSize: 16, fontWeight: FontWeight.w600)),
               ),
               RadioGroup<String>(
                 groupValue: _asr.language,
                 onChanged: (v) => _asr.setSessionLanguage(v!),
                 child: Column(
                   children: [
-                    for (final (value, title) in languageOptions)
+                    for (final value in languageValues)
                       RadioListTile<String>(
-                          value: value, title: Text(title)),
+                          value: value,
+                          title: Text(transcriptLanguageLabel(l10n, value))),
                   ],
                 ),
               ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 8, 16, 4),
-                child: Text('輸出文字（本次對話）',
-                    style:
-                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: Text(l10n.sessionScript,
+                    style: const TextStyle(
+                        fontSize: 16, fontWeight: FontWeight.w600)),
               ),
               if (en)
-                const ListTile(
-                  leading: Icon(Icons.lock_outline),
-                  title: Text('英文'),
-                  subtitle: Text('English 模型輸出，無需轉換'),
+                ListTile(
+                  leading: const Icon(Icons.lock_outline),
+                  title: Text(l10n.scriptEnglishTitle),
+                  subtitle: Text(l10n.scriptEnglishSubtitle),
                   enabled: false,
                 )
               else
                 RadioGroup<String>(
                   groupValue: _asr.script,
                   onChanged: (v) => _asr.setSessionScript(v!),
-                  child: const Column(
+                  child: Column(
                     children: [
                       RadioListTile<String>(
-                          value: 'simplified', title: Text('簡體（模型原文）')),
+                          value: 'simplified', title: Text(l10n.scriptSimplified)),
                       RadioListTile<String>(
                           value: 'traditional',
-                          title: Text('繁體（OpenCC 轉換）')),
+                          title: Text(l10n.scriptTraditional)),
                     ],
                   ),
                 ),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 4, 16, 16),
-                child: Text('僅套用於本次對話；長期預設請到設定修改。',
-                    style: TextStyle(color: Colors.grey, fontSize: 13)),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                child: Text(l10n.sessionOnlyHint,
+                    style: TextStyle(
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        fontSize: 13)),
               ),
             ],
           ),
@@ -642,7 +654,7 @@ class _QuickPickerSheetState extends State<_QuickPickerSheet> {
   }
 }
 
-class _MicButton extends StatelessWidget {
+class _MicButton extends StatefulWidget {
   final bool recording;
   final bool busy;
   final VoidCallback onTap;
@@ -651,29 +663,99 @@ class _MicButton extends StatelessWidget {
       {required this.recording, required this.busy, required this.onTap});
 
   @override
+  State<_MicButton> createState() => _MicButtonState();
+}
+
+class _MicButtonState extends State<_MicButton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 1600));
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.recording) _pulse.repeat();
+  }
+
+  @override
+  void didUpdateWidget(_MicButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.recording && !_pulse.isAnimating) {
+      _pulse.repeat();
+    } else if (!widget.recording && _pulse.isAnimating) {
+      _pulse.stop();
+      _pulse.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final recording = widget.recording;
     return GestureDetector(
-      onTap: busy ? null : onTap,
-      child: Container(
-        width: 64,
-        height: 64,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: recording ? scheme.errorContainer : scheme.primaryContainer,
-        ),
-        child: busy
-            ? const Padding(
-                padding: EdgeInsets.all(18),
-                child: CircularProgressIndicator(strokeWidth: 3),
-              )
-            : Icon(
-                recording ? Icons.stop_rounded : Icons.mic_rounded,
-                size: 32,
-                color: recording
-                    ? scheme.onErrorContainer
-                    : scheme.onPrimaryContainer,
+      onTap: widget.busy ? null : widget.onTap,
+      // The pulse ring draws outside the 64px circle — Clip.none keeps the
+      // layout size constant between idle and recording.
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.center,
+        children: [
+          if (recording)
+            SizedBox(
+              width: 64,
+              height: 64,
+              child: OverflowBox(
+                maxWidth: 96,
+                maxHeight: 96,
+                child: AnimatedBuilder(
+                  animation: _pulse,
+                  builder: (context, _) {
+                    final t = _pulse.value;
+                    return Container(
+                      // Expands from the button edge and fades out per cycle.
+                      width: 64 + 28 * t,
+                      height: 64 + 28 * t,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: scheme.error
+                              .withValues(alpha: (1 - t) * 0.6),
+                          width: 2,
+                        ),
+                      ),
+                    );
+                  },
+                ),
               ),
+            ),
+          Container(
+            width: 64,
+            height: 64,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color:
+                  recording ? scheme.errorContainer : scheme.primaryContainer,
+            ),
+            child: widget.busy
+                ? const Padding(
+                    padding: EdgeInsets.all(18),
+                    child: CircularProgressIndicator(strokeWidth: 3),
+                  )
+                : Icon(
+                    recording ? Icons.stop_rounded : Icons.mic_rounded,
+                    size: 32,
+                    color: recording
+                        ? scheme.onErrorContainer
+                        : scheme.onPrimaryContainer,
+                  ),
+          ),
+        ],
       ),
     );
   }

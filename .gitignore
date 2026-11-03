@@ -57,3 +57,7 @@ transcript-*.txt
 # Kotlin daemon session files
 android/.kotlin/
 
+# Local AI agent tooling (skills installed per-machine)
+.agents/
+skills-lock.json
+

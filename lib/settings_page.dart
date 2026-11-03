@@ -1,12 +1,19 @@
 import 'package:flutter/material.dart';
 
+import 'app_settings.dart';
 import 'asr_models.dart';
 import 'asr_service.dart';
-import 'conversation_setup.dart' show languageLabel, languageOptions;
+import 'conversation_setup.dart'
+    show languageValues, transcriptLanguageLabel;
+import 'l10n/app_localizations.dart';
+import 'ui_common.dart';
 
-/// Full-page settings: default transcript language plus per-language model
-/// management (choose bundled / a dedicated model, download, uninstall).
-/// Punctuation needs no section — it downloads itself in the background.
+/// Full-page settings, iOS-style: the main page shows grouped cards with the
+/// current value per row; tapping a row opens a sub-page to change it. The
+/// theme is the exception — three short options render as an inline
+/// SegmentedButton. Model management (choose a dedicated model, download,
+/// uninstall) lives one level down per language. Punctuation needs
+/// no entry — it downloads itself in the background.
 class SettingsPage extends StatefulWidget {
   final AsrService asr;
   const SettingsPage({super.key, required this.asr});
@@ -16,6 +23,185 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
+  AsrService get _asr => widget.asr;
+
+  @override
+  void initState() {
+    super.initState();
+    _asr.addListener(_onAsrChanged);
+    // Download-state checks need the models directory; tolerate failure.
+    _asr.ensureModelsDir().then((_) => mounted ? setState(() {}) : null);
+  }
+
+  @override
+  void dispose() {
+    _asr.removeListener(_onAsrChanged);
+    super.dispose();
+  }
+
+  void _onAsrChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// Grouped card holding one section's rows.
+  Widget _card(List<Widget> children) =>
+      Card(margin: EdgeInsets.zero, child: Column(children: children));
+
+  void _open(WidgetBuilder builder) {
+    Navigator.of(context).push(MaterialPageRoute(builder: builder));
+  }
+
+  /// The model the user picked for [language]; the legacy 'bundled' value
+  /// shows the recommended model's label.
+  String _modelLabel(String language, AppLocalizations l10n) {
+    final id = _asr.modelChoice[language] ?? 'bundled';
+    final effective = id == 'bundled' ? modelFor(language)?.id : id;
+    for (final m in dedicatedModels) {
+      if (m.id == effective) return m.label;
+    }
+    return l10n.bundledModel;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    return Scaffold(
+      appBar: AppBar(title: Text(l10n.settings)),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 600),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+            children: [
+              sectionHeader(l10n.appearance),
+              _card([
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: ListenableBuilder(
+                    listenable: kSettings,
+                    builder: (context, _) => SegmentedButton<ThemeMode>(
+                      segments: [
+                        ButtonSegment(
+                            value: ThemeMode.system,
+                            label: Text(l10n.themeSystem)),
+                        ButtonSegment(
+                            value: ThemeMode.light,
+                            label: Text(l10n.themeLight)),
+                        ButtonSegment(
+                            value: ThemeMode.dark, label: Text(l10n.themeDark)),
+                      ],
+                      selected: {kSettings.themeMode},
+                      onSelectionChanged: (s) => kSettings.setThemeMode(s.first),
+                    ),
+                  ),
+                ),
+              ]),
+              sectionHeader(l10n.language),
+              _card([
+                ListTile(
+                  leading: const Icon(Icons.translate),
+                  title: Text(l10n.uiLanguage),
+                  trailing:
+                      valueTrailing(context, localeLabel(l10n)),
+                  onTap: () => _open((_) => const LanguageSettingsPage()),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.graphic_eq),
+                  title: Text(l10n.defaultTranscriptLanguage),
+                  trailing: valueTrailing(context, 
+                      transcriptLanguageLabel(l10n, _asr.defaultLanguage)),
+                  onTap: () => _open(
+                      (_) => _DefaultLanguagePage(asr: _asr)),
+                ),
+              ]),
+              sectionHeader(l10n.modelsSection),
+              _card([
+                for (final lang in languageValues)
+                  ListTile(
+                    leading: const Icon(Icons.memory),
+                    title: Text(transcriptLanguageLabel(l10n, lang)),
+                    trailing: valueTrailing(context, _modelLabel(lang, l10n)),
+                    onTap: () => _open(
+                        (_) => _ModelSettingsPage(asr: _asr, language: lang)),
+                  ),
+              ]),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Sub-page: UI language. Tapping an option applies it immediately. Shared
+/// by the settings page and the onboarding wizard.
+class LanguageSettingsPage extends StatelessWidget {
+  const LanguageSettingsPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    return Scaffold(
+      appBar: AppBar(title: Text(l10n.uiLanguage)),
+      body: ListenableBuilder(
+        listenable: kSettings,
+        builder: (context, _) => RadioGroup<String>(
+          groupValue: kSettings.localeCode,
+          onChanged: (v) => kSettings.setLocaleCode(v!),
+          child: ListView(children: [
+            RadioListTile<String>(
+                value: 'system', title: Text(l10n.localeSystem)),
+            RadioListTile<String>(
+                value: 'zhHant', title: Text(l10n.localeZhHant)),
+            RadioListTile<String>(
+                value: 'zhHans', title: Text(l10n.localeZhHans)),
+            RadioListTile<String>(value: 'en', title: Text(l10n.localeEn)),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// Sub-page: default transcript language for new conversations.
+class _DefaultLanguagePage extends StatelessWidget {
+  final AsrService asr;
+  const _DefaultLanguagePage({required this.asr});
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    return Scaffold(
+      appBar: AppBar(title: Text(l10n.defaultTranscriptLanguage)),
+      body: ListenableBuilder(
+        listenable: asr,
+        builder: (context, _) => RadioGroup<String>(
+          groupValue: asr.defaultLanguage,
+          onChanged: (v) => asr.setDefaultLanguage(v!),
+          child: ListView(children: [
+            for (final lang in languageValues)
+              RadioListTile<String>(
+                  value: lang,
+                  title: Text(transcriptLanguageLabel(l10n, lang))),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// Sub-page: model management for one language — choose bundled or a
+/// dedicated model, download, uninstall.
+class _ModelSettingsPage extends StatefulWidget {
+  final AsrService asr;
+  final String language;
+  const _ModelSettingsPage({required this.asr, required this.language});
+
+  @override
+  State<_ModelSettingsPage> createState() => _ModelSettingsPageState();
+}
+
+class _ModelSettingsPageState extends State<_ModelSettingsPage> {
   String? _error;
 
   AsrService get _asr => widget.asr;
@@ -41,50 +227,34 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _downloaded(DedicatedModel m) =>
       _asr.modelsDir != null && m.isDownloaded(_asr.modelsDir!);
 
-  Widget _section(String title) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 24, 4, 4),
-        child: Text(title,
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-      );
-
-  Widget _groupHeader(String title) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-        child: Text(title,
-            style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 1,
-                color: Theme.of(context).colorScheme.onSurfaceVariant)),
-      );
-
-  String _stateText(DedicatedModel m) {
+  String _stateText(DedicatedModel m, AppLocalizations l10n) {
     final prog = _asr.downloads[m.id];
     if (prog != null) {
-      return '下載中 ${modelSizeLabel(prog.downloadedBytes)} / '
-          '${modelSizeLabel(prog.totalBytes)}';
+      return l10n.downloading(
+          modelSizeLabel(prog.downloadedBytes), modelSizeLabel(prog.totalBytes));
     }
-    return _downloaded(m) ? '已下載' : '未下載';
+    return _downloaded(m) ? l10n.downloaded : l10n.notDownloaded;
   }
 
-  Widget _trailing(DedicatedModel m) {
+  Widget _trailing(DedicatedModel m, AppLocalizations l10n) {
     final prog = _asr.downloads[m.id];
     if (prog != null) {
       return SizedBox(
         width: 72,
-        child: LinearProgressIndicator(
+        child: RoundedProgress(
             value: prog.fraction <= 0 ? null : prog.fraction),
       );
     }
     if (_downloaded(m)) {
       return IconButton(
         icon: const Icon(Icons.delete_outline),
-        tooltip: '刪除模型',
+        tooltip: l10n.deleteModelTooltip,
         onPressed: () => _confirmDelete(m),
       );
     }
     return IconButton(
       icon: const Icon(Icons.download_outlined),
-      tooltip: '下載模型',
+      tooltip: l10n.downloadModelTooltip,
       onPressed: () => _download(m),
     );
   }
@@ -99,23 +269,16 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   Future<void> _confirmDelete(DedicatedModel m) async {
-    final ok = await showDialog<bool>(
+    final l10n = AppLocalizations.of(context)!;
+    final ok = await showConfirmDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text('刪除${m.label}？'),
-        content:
-            Text('將釋放 ${modelSizeLabel(m.totalBytes)} 儲存空間，之後會自動改用內建模型。'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('取消')),
-          TextButton(
-              onPressed: () => Navigator.pop(context, true),
-              child: const Text('刪除')),
-        ],
-      ),
+      title: l10n.deleteModelTitle(m.label),
+      body: l10n.deleteModelBody(modelSizeLabel(m.totalBytes)),
+      confirmLabel: l10n.delete,
+      cancelLabel: l10n.cancel,
+      destructive: true,
     );
-    if (ok != true) return;
+    if (!ok) return;
     try {
       await _asr.deleteDedicated(m);
     } catch (e) {
@@ -125,9 +288,11 @@ class _SettingsPageState extends State<SettingsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final asr = _asr;
+    final l10n = AppLocalizations.of(context)!;
     return Scaffold(
-      appBar: AppBar(title: const Text('設定')),
+      appBar: AppBar(
+          title: Text(
+              l10n.langModelsSection(transcriptLanguageLabel(l10n, widget.language)))),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 600),
@@ -140,50 +305,28 @@ class _SettingsPageState extends State<SettingsPage> {
                   child: Text(_error!,
                       style: TextStyle(color: Theme.of(context).colorScheme.error)),
                 ),
-              _section('預設轉錄語言'),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 0, 4, 0),
+                child: Text(l10n.modelsHint,
+                    style: const TextStyle(fontSize: 12)),
+              ),
               RadioGroup<String>(
-                groupValue: asr.defaultLanguage,
-                onChanged: (v) => asr.setDefaultLanguage(v!),
+                groupValue: _asr.modelChoice[widget.language] ?? 'bundled',
+                onChanged: (v) => _asr.setModelChoice(widget.language, v!),
                 child: Column(
                   children: [
-                    for (final (value, title) in languageOptions)
-                      RadioListTile<String>(
-                          value: value, title: Text(title)),
+                    for (final m in dedicatedModels)
+                      if (m.supports(widget.language))
+                        RadioListTile<String>(
+                          value: m.id,
+                          title: Text(
+                              '${m.label}（${modelSizeLabel(m.totalBytes)}）'),
+                          subtitle: Text(_stateText(m, l10n)),
+                          secondary: _trailing(m, l10n),
+                        ),
                   ],
                 ),
               ),
-              _section('模型'),
-              const Padding(
-                padding: EdgeInsets.fromLTRB(4, 0, 4, 0),
-                child: Text('每種語言選一個模型；未下載時自動改用其他可用模型。',
-                    style: TextStyle(fontSize: 12)),
-              ),
-              for (final lang in const ['zh', 'yue', 'en']) ...[
-                _groupHeader(languageLabel(lang)),
-                RadioGroup<String>(
-                  groupValue: asr.modelChoice[lang] ?? 'bundled',
-                  onChanged: (v) => asr.setModelChoice(lang, v!),
-                  child: Column(
-                    children: [
-                      if (bundledUsable(lang))
-                        const RadioListTile<String>(
-                          value: 'bundled',
-                          title: Text('內建模型'),
-                          subtitle: Text('無需下載'),
-                        ),
-                      for (final m in dedicatedModels)
-                        if (m.supports(lang))
-                          RadioListTile<String>(
-                            value: m.id,
-                            title: Text(
-                                '${m.label}（${modelSizeLabel(m.totalBytes)}）'),
-                            subtitle: Text(_stateText(m)),
-                            secondary: _trailing(m),
-                          ),
-                    ],
-                  ),
-                ),
-              ],
             ],
           ),
         ),

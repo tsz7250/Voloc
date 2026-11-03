@@ -1,0 +1,348 @@
+// ignore: unused_import
+import 'package:intl/intl.dart' as intl;
+
+import 'app_localizations.dart';
+
+// ignore_for_file: type=lint
+
+/// The translations for English (`en`).
+class AppLocalizationsEn extends AppLocalizations {
+  AppLocalizationsEn([String locale = 'en']) : super(locale);
+
+  @override
+  String get appTitle => 'Voloc';
+
+  @override
+  String get historyTitle => 'Conversations';
+
+  @override
+  String get newConversation => 'New conversation';
+
+  @override
+  String get newConversationTitle => 'New conversation';
+
+  @override
+  String get search => 'Search';
+
+  @override
+  String get searchHint => 'Search conversations';
+
+  @override
+  String get select => 'Select';
+
+  @override
+  String get settings => 'Settings';
+
+  @override
+  String get share => 'Share';
+
+  @override
+  String get delete => 'Delete';
+
+  @override
+  String get cancel => 'Cancel';
+
+  @override
+  String get save => 'Save';
+
+  @override
+  String get rename => 'Rename';
+
+  @override
+  String get more => 'More';
+
+  @override
+  String get exitSelection => 'Exit selection';
+
+  @override
+  String selectedCount(int n) {
+    return 'Selected $n';
+  }
+
+  @override
+  String get selectAll => 'Select all';
+
+  @override
+  String get deselectAll => 'Deselect all';
+
+  @override
+  String shareCount(int n) {
+    return 'Share ($n)';
+  }
+
+  @override
+  String deleteCount(int n) {
+    return 'Delete ($n)';
+  }
+
+  @override
+  String sharedCount(int n) {
+    return '$n conversations';
+  }
+
+  @override
+  String get deleteOneTitle => 'Delete this conversation?';
+
+  @override
+  String deleteOneBody(String title) {
+    return '\"$title\" will be removed from this device. This cannot be undone.';
+  }
+
+  @override
+  String deleteManyTitle(int n) {
+    return 'Delete $n conversations?';
+  }
+
+  @override
+  String get deleteManyBody =>
+      'They will be removed from this device. This cannot be undone.';
+
+  @override
+  String get today => 'Today';
+
+  @override
+  String get yesterday => 'Yesterday';
+
+  @override
+  String get thisWeek => 'This week';
+
+  @override
+  String get earlier => 'Earlier';
+
+  @override
+  String todayAt(String time) {
+    return 'Today $time';
+  }
+
+  @override
+  String yesterdayAt(String time) {
+    return 'Yesterday $time';
+  }
+
+  @override
+  String get emptyHistory => 'No conversations yet';
+
+  @override
+  String get emptyHistoryHint =>
+      'Tap \"New conversation\" at the bottom right to start';
+
+  @override
+  String searchNoMatch(String query) {
+    return 'No conversations matching \"$query\"';
+  }
+
+  @override
+  String entryMeta(int chars, String date) {
+    return '$chars chars · $date';
+  }
+
+  @override
+  String get docHint => 'Type here, or tap the mic to start';
+
+  @override
+  String initFailed(String error) {
+    return 'Initialization failed: $error';
+  }
+
+  @override
+  String get exitAndSaveTitle => 'Finish and save?';
+
+  @override
+  String get exitAndSaveBody =>
+      'Stop recording and wait for the last segment to finish and save.';
+
+  @override
+  String get keepRecording => 'Keep recording';
+
+  @override
+  String get exitAndSave => 'Finish and save';
+
+  @override
+  String get jumpToLatest => 'Jump to latest';
+
+  @override
+  String get sessionLanguageTooltip =>
+      'Language and output script for this conversation';
+
+  @override
+  String get sessionLanguage => 'Transcript language (this conversation)';
+
+  @override
+  String get sessionScript => 'Output script (this conversation)';
+
+  @override
+  String get scriptEnglishTitle => 'English';
+
+  @override
+  String get scriptEnglishSubtitle =>
+      'English model output, no conversion needed';
+
+  @override
+  String get scriptSimplified => 'Simplified (model output)';
+
+  @override
+  String get scriptTraditional => 'Traditional (OpenCC conversion)';
+
+  @override
+  String get sessionOnlyHint =>
+      'Applies to this conversation only; change the default in Settings.';
+
+  @override
+  String get scriptShortTraditional => 'T';
+
+  @override
+  String get scriptShortSimplified => 'S';
+
+  @override
+  String get transcriptLanguage => 'Transcript language';
+
+  @override
+  String get outputScript => 'Output script';
+
+  @override
+  String modelHint(String model) {
+    return 'This language currently uses the bundled model; download \"$model\" in Settings for better accuracy';
+  }
+
+  @override
+  String get startRecording => 'Start recording';
+
+  @override
+  String get langZh => 'Chinese (Mandarin)';
+
+  @override
+  String get langYue => 'Cantonese';
+
+  @override
+  String get langEn => 'English';
+
+  @override
+  String downloading(String a, String b) {
+    return 'Downloading $a / $b';
+  }
+
+  @override
+  String get downloaded => 'Downloaded';
+
+  @override
+  String get notDownloaded => 'Not downloaded';
+
+  @override
+  String get deleteModelTooltip => 'Delete model';
+
+  @override
+  String get downloadModelTooltip => 'Download model';
+
+  @override
+  String deleteModelTitle(String model) {
+    return 'Delete $model?';
+  }
+
+  @override
+  String deleteModelBody(String size) {
+    return 'This will free $size of storage; the bundled model is used afterwards.';
+  }
+
+  @override
+  String get defaultTranscriptLanguage => 'Default transcript language';
+
+  @override
+  String get modelsSection => 'Models';
+
+  @override
+  String get modelsHint =>
+      'Pick one model per language; falls back to other available models when not downloaded.';
+
+  @override
+  String get bundledModel => 'Bundled model';
+
+  @override
+  String get noDownloadNeeded => 'No download needed';
+
+  @override
+  String get appearance => 'Appearance';
+
+  @override
+  String get themeSystem => 'System';
+
+  @override
+  String get themeLight => 'Light';
+
+  @override
+  String get themeDark => 'Dark';
+
+  @override
+  String get language => 'Language';
+
+  @override
+  String get localeSystem => 'System default';
+
+  @override
+  String get localeZhHant => '繁體中文';
+
+  @override
+  String get localeZhHans => '简体中文';
+
+  @override
+  String get localeEn => 'English';
+
+  @override
+  String get welcomeTitle => 'Welcome to Voloc';
+
+  @override
+  String get welcomeBody =>
+      'Pick the languages you use to download matching models; or skip and start with the bundled models.';
+
+  @override
+  String recommended(String model, String size) {
+    return 'Recommended: $model ($size)';
+  }
+
+  @override
+  String langModelsSection(String lang) {
+    return '$lang models';
+  }
+
+  @override
+  String get bundledModelNoDownload => 'Bundled model (no download)';
+
+  @override
+  String get recommendedShort => 'Recommended';
+
+  @override
+  String willDownload(String models, String size) {
+    return 'Will download: $models ($size)';
+  }
+
+  @override
+  String get punctHint =>
+      'The punctuation model is downloaded automatically for auto-punctuation.';
+
+  @override
+  String get getStarted => 'Get started';
+
+  @override
+  String downloadAndStart(String size) {
+    return 'Download and start ($size)';
+  }
+
+  @override
+  String get skipUseBundled => 'Skip and use bundled models';
+
+  @override
+  String get none => '(none)';
+
+  @override
+  String get uiLanguage => 'App language';
+
+  @override
+  String downloadFailed(String error) {
+    return 'Download failed: $error';
+  }
+
+  @override
+  String get retry => 'Retry';
+
+  @override
+  String get languagesAndModels => 'Languages & models';
+}

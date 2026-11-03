@@ -13,10 +13,10 @@ import 'model_downloader.dart';
 
 /// Two-pass ASR engine.
 ///
-/// Pass 1 (draft): a per-language streaming model (downloaded upgrade) or the
-/// bundled bilingual zipformer runs on the VAD isolate — emits live,
-/// unpunctuated text while the user speaks. All app languages are covered
-/// (zh/en/yue).
+/// Pass 1 (draft): the per-language streaming upgrade (background download)
+/// runs on the VAD isolate — emits live, unpunctuated text while the user
+/// speaks. All app languages are covered (zh/en/yue); until the upgrade
+/// lands there is no draft text, only pass-2 finals.
 /// Pass 2 (final): on each VAD segment end, the segment's audio goes to the
 /// ASR isolate, the selected model (SenseVoice or the user-chosen dedicated
 /// model) re-transcribes it (accurate + punctuation) and the UI replaces
@@ -24,7 +24,8 @@ import 'model_downloader.dart';
 ///
 /// User settings live here and persist via shared_preferences:
 ///   - defaultLanguage: preselected by the new-conversation setup page.
-///   - modelChoice: per-language model id ('bundled' or DedicatedModel id).
+///   - modelChoice: per-language model id ('bundled' = recommended, or a
+///     DedicatedModel id).
 ///   - language/script: effective per-conversation values, owned by the
 ///     setup page / quick picker, never reset by the engine.
 /// Traditional Chinese output is produced in the UI isolate with OpenCC
@@ -65,7 +66,8 @@ class AsrService extends ChangeNotifier {
   // ── User settings ──
   /// Persisted default, preselected by the new-conversation setup page.
   String defaultLanguage = 'zh';
-  /// Per-language model choice: language -> model id or 'bundled'.
+  /// Per-language model choice: language -> model id; 'bundled' means
+  /// "recommended" (a legacy stored value — new flows always store real ids).
   final Map<String, String> modelChoice = {
     'zh': 'bundled',
     'yue': 'bundled',
@@ -83,8 +85,14 @@ class AsrService extends ChangeNotifier {
   static const _prefDefaultLanguage = 'asr.default.language';
   static const _prefModelChoice = 'asr.model.';
 
-  bool get _draftSupported =>
-      language == 'zh' || language == 'en' || language == 'yue';
+  /// A draft pass exists for the session language only when its streaming
+  /// upgrade is on disk — there is no bundled streaming model to fall back on.
+  bool get _draftSupported {
+    const draftable = ['zh', 'en', 'yue'];
+    final dir = modelsDir;
+    if (!draftable.contains(language) || dir == null) return false;
+    return draftModelFor(language)?.isDownloaded(dir) ?? false;
+  }
 
   // Segment indices are monotonic across sessions; on reset we drop results
   // still in flight from before the reset. Manual segments count down from
@@ -342,6 +350,9 @@ class AsrService extends ChangeNotifier {
     _asrSendPort?.send(_RebuildFinal(
         language: language, modelId: modelChoice[language] ?? 'bundled'));
     _vadSendPort?.send(_SetDraftEnabled(_draftSupported, language: language));
+    // The new language's draft upgrade may not be on disk yet — fetch it in
+    // the background and hot-swap when done.
+    unawaited(_ensureDraftDownloaded());
   }
 
   Future<void> setSessionScript(String value) async {
@@ -614,11 +625,14 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
     bufferSizeInSeconds: 300,
   );
   // Non-final: rebuilt when the draft upgrade installs or the session
-  // language changes (per-language draft model).
-  var draftRecognizer = sherpa_onnx.OnlineRecognizer(
-      draftConfig(req.modelsDir, language: req.draftLanguage));
+  // language changes (per-language draft model). Null while no draft model
+  // is on disk — pass 1 simply emits nothing until the download lands.
+  var draftRecognizer = req.draftEnabled
+      ? sherpa_onnx.OnlineRecognizer(
+          draftConfig(req.modelsDir, language: req.draftLanguage)!)
+      : null;
   var draftLanguage = req.draftLanguage;
-  var draftStream = draftRecognizer.createStream();
+  var draftStream = draftRecognizer?.createStream();
   var draftEnabled = req.draftEnabled;
 
   final receivePort = ReceivePort();
@@ -650,7 +664,7 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
       }
       vad.pop();
       // Draft belongs to the finished segment — start fresh.
-      draftRecognizer.reset(draftStream);
+      draftRecognizer?.reset(draftStream!);
       lastDraftSent = '';
       req.uiSendPort.send(_DraftText(''));
     }
@@ -669,8 +683,8 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
       if (message is _Reset) {
         vad.reset();
         openSamples = 0;
-        draftStream.free();
-        draftStream = draftRecognizer.createStream();
+        draftStream?.free();
+        draftStream = draftRecognizer?.createStream();
         // segmentIndex is never reset — indices stay monotonic so the UI can
         // drop stale results from before the reset.
         req.uiSendPort.send(_ResetDone());
@@ -686,18 +700,27 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
         draftEnabled = message.enabled;
         final lang = message.language;
         if (lang != null && lang != draftLanguage) {
-          // Draft upgrade installed or session language changed — rebuild.
+          // Session language changed — drop the old draft (its model does
+          // not match the new language).
           draftLanguage = lang;
-          draftStream.free();
-          draftRecognizer.free();
-          draftRecognizer =
-              sherpa_onnx.OnlineRecognizer(draftConfig(req.modelsDir, language: draftLanguage));
-          draftStream = draftRecognizer.createStream();
+          draftStream?.free();
+          draftRecognizer?.free();
+          draftRecognizer = null;
+          draftStream = null;
           lastDraftSent = '';
           req.uiSendPort.send(_DraftText(''));
         }
-        if (!draftEnabled) {
-          draftRecognizer.reset(draftStream);
+        final cfg = draftConfig(req.modelsDir, language: draftLanguage);
+        if (draftRecognizer == null && cfg != null) {
+          // Build when the upgrade for [draftLanguage] is on disk — covers
+          // the first install and the post-download hot-swap.
+          draftRecognizer = sherpa_onnx.OnlineRecognizer(cfg);
+          draftStream = draftRecognizer!.createStream();
+          lastDraftSent = '';
+          req.uiSendPort.send(_DraftText(''));
+        }
+        if (!draftEnabled || draftRecognizer == null) {
+          draftRecognizer?.reset(draftStream!);
           lastDraftSent = '';
           req.uiSendPort.send(_DraftText(''));
         }
@@ -722,13 +745,15 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
         openSamples = 0;
       }
 
-      // Pass 1: update the live draft (zh-en zipformer only).
-      if (draftEnabled) {
-        draftStream.acceptWaveform(samples: samples, sampleRate: 16000);
-        while (draftRecognizer.isReady(draftStream)) {
-          draftRecognizer.decode(draftStream);
+      // Pass 1: update the live draft (only while a draft model is loaded).
+      final r = draftRecognizer;
+      final s = draftStream;
+      if (draftEnabled && r != null && s != null) {
+        s.acceptWaveform(samples: samples, sampleRate: 16000);
+        while (r.isReady(s)) {
+          r.decode(s);
         }
-        final draftText = draftRecognizer.getResult(draftStream).text;
+        final draftText = r.getResult(s).text;
         if (draftText != lastDraftSent) {
           lastDraftSent = draftText;
           req.uiSendPort.send(_DraftText(draftText));
@@ -749,14 +774,20 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
 Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
   await sherpa_onnx.initBindingsAsync();
 
+  // 'bundled' is a legacy stored value meaning "recommended model".
   final choice = resolveFinalConfig(
       req.modelsDir, req.language, req.choices[req.language] ?? 'bundled');
+  if (choice == null) {
+    throw StateError(
+        'no final ASR model downloaded for ${req.language} — onboarding '
+        'download must complete before entering the app');
+  }
   // Fun-ASR-Nano runs on the llama.cpp FFI path; [choice.config] is a
   // placeholder then and must not be instantiated. Nano is self-punctuating.
   var funasr = choice.funasr ? FunasrAsr.tryOpen(req.modelsDir) : null;
   var recognizer = funasr != null
       ? null
-      : sherpa_onnx.OfflineRecognizer(choice.config);
+      : sherpa_onnx.OfflineRecognizer(choice.config!);
   var punct = funasr != null || choice.selfPunctuating
       ? null
       : createPunctuation(req.modelsDir);
@@ -770,12 +801,19 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
       try {
         final choice = resolveFinalConfig(
             req.modelsDir, message.language, message.modelId);
+        if (choice == null) {
+          // Nothing usable on disk for the new language — keep the current
+          // recognizer until a download lands.
+          debugPrint(
+              'no ASR model for ${message.language}, keeping the current one');
+          return;
+        }
         final newFunasr = choice.funasr
             ? FunasrAsr.tryOpen(req.modelsDir)
             : null;
         final newRecognizer = newFunasr != null
             ? null
-            : sherpa_onnx.OfflineRecognizer(choice.config);
+            : sherpa_onnx.OfflineRecognizer(choice.config!);
         final newPunct = newFunasr != null || choice.selfPunctuating
             ? null
             : createPunctuation(req.modelsDir);

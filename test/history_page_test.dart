@@ -6,6 +6,7 @@ import 'package:voloc/asr_service.dart';
 import 'package:voloc/history_page.dart';
 import 'package:voloc/transcript_store.dart';
 
+import 'helpers.dart';
 import 'path_provider_mock.dart';
 
 void main() {
@@ -17,7 +18,7 @@ void main() {
     return tester.runAsync(() => store.append(null, text));
   }
 
-  Widget page(AsrService asr) => MaterialApp(home: HistoryPage(asr: asr));
+  Widget page(AsrService asr) => localizedApp(HistoryPage(asr: asr));
 
   AsrService bareAsr() {
     SharedPreferences.setMockInitialValues({'asr.onboarding.done': '1'});

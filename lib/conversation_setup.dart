@@ -2,19 +2,23 @@ import 'package:flutter/material.dart';
 
 import 'asr_models.dart';
 import 'asr_service.dart';
+import 'l10n/app_localizations.dart';
 import 'recording_page.dart';
+import 'ui_common.dart';
 
 /// Transcript languages shown everywhere (setup page, quick picker, settings,
-/// wizard). No helper copy — the labels are self-explanatory.
-const List<(String, String)> languageOptions = [
-  ('zh', '中文（普通話）'),
-  ('yue', '粵語'),
-  ('en', 'English'),
-];
+/// wizard). Labels come from AppLocalizations — no helper copy, the labels
+/// are self-explanatory.
+const List<String> languageValues = ['zh', 'yue', 'en'];
 
-String languageLabel(String value) {
-  for (final (v, title) in languageOptions) {
-    if (v == value) return title;
+String transcriptLanguageLabel(AppLocalizations l10n, String value) {
+  switch (value) {
+    case 'zh':
+      return l10n.langZh;
+    case 'yue':
+      return l10n.langYue;
+    case 'en':
+      return l10n.langEn;
   }
   return value;
 }
@@ -43,14 +47,9 @@ class _ConversationSetupPageState extends State<ConversationSetupPage> {
         .then((_) => mounted ? setState(() {}) : null);
   }
 
-  Widget _section(String title) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
-        child: Text(title,
-            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
-      );
-
   Widget? _modelHint() {
     final asr = widget.asr;
+    final l10n = AppLocalizations.of(context)!;
     final choice = asr.modelChoice[_language];
     if (choice == null || choice == 'bundled') return null;
     DedicatedModel? m;
@@ -69,8 +68,7 @@ class _ConversationSetupPageState extends State<ConversationSetupPage> {
         Icon(Icons.info_outline, size: 16, color: color),
         const SizedBox(width: 6),
         Expanded(
-          child: Text(
-              '此語言目前使用內建模型，可於設定下載「${m.label}」更準確',
+          child: Text(l10n.modelHint(m.label),
               style: TextStyle(fontSize: 12, color: color)),
         ),
       ]),
@@ -90,46 +88,48 @@ class _ConversationSetupPageState extends State<ConversationSetupPage> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     final en = _language == 'en';
     return Scaffold(
-      appBar: AppBar(title: const Text('新對話')),
+      appBar: AppBar(title: Text(l10n.newConversationTitle)),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 600),
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              _section('轉錄語言'),
+              sectionHeader(l10n.transcriptLanguage),
               RadioGroup<String>(
                 groupValue: _language,
                 onChanged: (v) => setState(() => _language = v!),
                 child: Column(
                   children: [
-                    for (final (value, title) in languageOptions)
+                    for (final value in languageValues)
                       RadioListTile<String>(
-                          value: value, title: Text(title)),
+                          value: value,
+                          title: Text(transcriptLanguageLabel(l10n, value))),
                   ],
                 ),
               ),
-              _section('輸出文字'),
+              sectionHeader(l10n.outputScript),
               if (en)
-                const ListTile(
-                  leading: Icon(Icons.lock_outline),
-                  title: Text('英文'),
-                  subtitle: Text('English 模型輸出，無需轉換'),
+                ListTile(
+                  leading: const Icon(Icons.lock_outline),
+                  title: Text(l10n.scriptEnglishTitle),
+                  subtitle: Text(l10n.scriptEnglishSubtitle),
                   enabled: false,
                 )
               else
                 RadioGroup<String>(
                   groupValue: _script,
                   onChanged: (v) => setState(() => _script = v!),
-                  child: const Column(
+                  child: Column(
                     children: [
                       RadioListTile<String>(
-                          value: 'simplified', title: Text('簡體（模型原文）')),
+                          value: 'simplified', title: Text(l10n.scriptSimplified)),
                       RadioListTile<String>(
                           value: 'traditional',
-                          title: Text('繁體（OpenCC 轉換）')),
+                          title: Text(l10n.scriptTraditional)),
                     ],
                   ),
                 ),
@@ -144,7 +144,7 @@ class _ConversationSetupPageState extends State<ConversationSetupPage> {
           child: FilledButton(
             onPressed: _start,
             style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
-            child: const Text('開始錄音', style: TextStyle(fontSize: 16)),
+            child: Text(l10n.startRecording, style: const TextStyle(fontSize: 16)),
           ),
         ),
       ),

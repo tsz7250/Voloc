@@ -7,23 +7,62 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 
 /// Copy bundled model assets (assets/models/**) to the app support directory
 /// — sherpa-onnx needs real file paths, not asset URIs.
-/// Returns the models directory on disk.
+/// On iOS the bundled assets are already real files inside the app bundle, so
+/// instead of copying ~360MB we symlink them (Android APK assets have no file
+/// path and still need the copy). Returns the models directory on disk.
 Future<String> prepareModels() async {
   final manifest = await AssetManifest.loadFromAssetBundle(rootBundle);
   final assets =
       manifest.listAssets().where((a) => a.startsWith('assets/models/'));
   final base = (await getApplicationSupportDirectory()).path;
+  final iosAssets = _iosFlutterAssetsDir();
   for (final src in assets) {
     final rel = p.joinAll(p.split(src).skip(1)); // strip 'assets/'
     final dst = p.join(base, rel);
-    final f = File(dst);
+    if (iosAssets != null) {
+      final srcFile = File(p.join(iosAssets.path, src));
+      if (srcFile.existsSync()) {
+        _symlinkOrSkip(srcFile, dst);
+        continue;
+      }
+      // Unexpected bundle layout — fall through to the copy below.
+    }
     final data = await rootBundle.load(src);
+    final f = File(dst);
     if (f.existsSync() && f.lengthSync() == data.lengthInBytes) continue;
     await f.create(recursive: true);
     await f.writeAsBytes(
         data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes));
   }
   return p.join(base, 'models');
+}
+
+/// The flutter_assets directory on iOS, or null when not found (debug and
+/// release embed it at different depths).
+Directory? _iosFlutterAssetsDir() {
+  if (!Platform.isIOS) return null;
+  final bundle = p.dirname(Platform.resolvedExecutable);
+  for (final rel in const [
+    'Frameworks/App.framework/flutter_assets', // release
+    'flutter_assets', // debug
+  ]) {
+    final d = Directory(p.join(bundle, rel));
+    if (d.existsSync()) return d;
+  }
+  return null;
+}
+
+/// Point [dst] at [srcFile] via a symlink, unless a usable entry is already
+/// there (an old full copy with matching size is kept — it works the same).
+void _symlinkOrSkip(File srcFile, String dst) {
+  final type = FileSystemEntity.typeSync(dst, followLinks: false);
+  if (type != FileSystemEntityType.notFound) {
+    if (type == FileSystemEntityType.link) return;
+    final f = File(dst);
+    if (f.existsSync() && f.lengthSync() == srcFile.lengthSync()) return;
+    f.deleteSync();
+  }
+  Link(dst).create(srcFile.path, recursive: true);
 }
 
 /// Silero VAD: emit a segment after 0.5s of silence, cap segments at 10s
@@ -42,37 +81,23 @@ sherpa_onnx.VadModelConfig vadConfig(String dir) => sherpa_onnx.VadModelConfig(
       debug: false,
     );
 
-/// Pass 1 (draft): per-language downloaded upgrade when present, else the
-/// bundled bilingual zh-en zipformer. The bundled model is also the only
-/// draft for yue — no streaming yue model exists.
-sherpa_onnx.OnlineRecognizerConfig draftConfig(String dir,
+/// Pass 1 (draft): the per-language downloaded upgrade. Null when the
+/// upgrade is not on disk — the engine runs without live partials until the
+/// background download lands (there is no bundled streaming model).
+sherpa_onnx.OnlineRecognizerConfig? draftConfig(String dir,
     {String language = 'zh'}) {
   final m = draftModelFor(language);
-  if (m != null && m.isDownloaded(dir)) {
-    // Streaming Paraformer (yue) uses a different config shape than the
-    // zipformer transducers.
-    if (m.kind == 'online-paraformer') {
-      return sherpa_onnx.OnlineRecognizerConfig(
-        model: sherpa_onnx.OnlineModelConfig(
-          paraformer: sherpa_onnx.OnlineParaformerModelConfig(
-            encoder: p.join(dir, m.id, 'encoder.int8.onnx'),
-            decoder: p.join(dir, m.id, 'decoder.int8.onnx'),
-          ),
-          tokens: p.join(dir, m.id, 'tokens.txt'),
-          numThreads: 2,
-        ),
-        blankPenalty: m.blankPenalty,
-      );
-    }
+  if (m == null || !m.isDownloaded(dir)) return null;
+  // Streaming Paraformer (yue) uses a different config shape than the
+  // zipformer transducers.
+  if (m.kind == 'online-paraformer') {
     return sherpa_onnx.OnlineRecognizerConfig(
       model: sherpa_onnx.OnlineModelConfig(
-        transducer: sherpa_onnx.OnlineTransducerModelConfig(
+        paraformer: sherpa_onnx.OnlineParaformerModelConfig(
           encoder: p.join(dir, m.id, 'encoder.int8.onnx'),
-          decoder: p.join(dir, m.id, 'decoder.onnx'),
-          joiner: p.join(dir, m.id, 'joiner.int8.onnx'),
+          decoder: p.join(dir, m.id, 'decoder.int8.onnx'),
         ),
         tokens: p.join(dir, m.id, 'tokens.txt'),
-        modelType: 'zipformer2',
         numThreads: 2,
       ),
       blankPenalty: m.blankPenalty,
@@ -81,14 +106,15 @@ sherpa_onnx.OnlineRecognizerConfig draftConfig(String dir,
   return sherpa_onnx.OnlineRecognizerConfig(
     model: sherpa_onnx.OnlineModelConfig(
       transducer: sherpa_onnx.OnlineTransducerModelConfig(
-        encoder: p.join(dir, 'zipformer/encoder.int8.onnx'),
-        decoder: p.join(dir, 'zipformer/decoder.onnx'),
-        joiner: p.join(dir, 'zipformer/joiner.int8.onnx'),
+        encoder: p.join(dir, m.id, 'encoder.int8.onnx'),
+        decoder: p.join(dir, m.id, 'decoder.onnx'),
+        joiner: p.join(dir, m.id, 'joiner.int8.onnx'),
       ),
-      tokens: p.join(dir, 'zipformer/tokens.txt'),
-      modelType: 'zipformer',
+      tokens: p.join(dir, m.id, 'tokens.txt'),
+      modelType: 'zipformer2',
       numThreads: 2,
     ),
+    blankPenalty: m.blankPenalty,
   );
 }
 
@@ -374,11 +400,10 @@ DedicatedModel? modelFor(String language,
   return null;
 }
 
-/// Pass 1 (draft) downloadable upgrades — per-language streaming models that
-/// beat the bundled bilingual zipformer (build/draft-eval, test_audio 實測:
-/// zh CER 10.7→8.6, en WER 9.5→3.1, yue CER 89.6→29.8). Auto-downloaded in
-/// the background like punctuation (no settings section); the bundled
-/// bilingual stays the fallback.
+/// Pass 1 (draft) downloadable upgrades — per-language streaming models
+/// (test_audio 實測: zh CER 8.6, en WER 3.1, yue CER 29.8; the retired
+/// bundled bilingual measured 10.7 / 9.5 / 89.6). Auto-downloaded in the
+/// background like punctuation (no settings section).
 const DedicatedModel draftZh2025 = DedicatedModel(
   id: 'draft-zh-2025',
   language: 'zh',
@@ -487,79 +512,46 @@ String modelSizeLabel(int bytes) {
   return '${(bytes / (1024 * 1024)).round()} MB';
 }
 
-/// Languages where the bundled SenseVoice is offered as a user choice —
-/// hidden for en, where its accuracy (WER 31.9%) is far below every
-/// downloadable option. The engine still uses it as an invisible last-resort
-/// filler when nothing is downloaded (the recognizer must always init).
-bool bundledUsable(String language) => language != 'en';
-
-/// Pass 2 (final): the per-language user-chosen model when downloaded, else
-/// the bundled SenseVoice. [modelId] is 'bundled' or a DedicatedModel id; a
-/// missing or incomplete download falls through to the bundled model.
+/// Pass 2 (final): the chosen model when downloaded; 'bundled' (and missing
+/// downloads) fall to the recommended model for [language], then any
+/// downloaded same-language model. Null when nothing usable is on disk —
+/// first launch downloads before entering, so this is a safety net.
 /// [funasr] marks the Fun-ASR-Nano GGUF model — it runs on the llama.cpp
 /// FFI path (FunasrAsr) and its sherpa [config] is never built.
 /// [models] is injectable for tests.
-({sherpa_onnx.OfflineRecognizerConfig config, bool selfPunctuating, bool funasr})
+({sherpa_onnx.OfflineRecognizerConfig? config, bool selfPunctuating, bool funasr})?
     resolveFinalConfig(String dir, String language, String modelId,
         {List<DedicatedModel> models = dedicatedModels}) {
+  DedicatedModel? pick;
   if (modelId != 'bundled') {
     for (final m in models) {
       if (m.id == modelId && m.isDownloaded(dir)) {
-        return _choiceFor(dir, m, language);
+        pick = m;
+        break;
       }
     }
   }
-  // Language-aware fallback: the bundled SenseVoice is never offered for en,
-  // so fall to the recommended model, then any downloaded same-language model.
-  // SenseVoice stays as the engine-level filler of last resort (it keeps the
-  // recognizer initializable before any download exists).
-  if (!bundledUsable(language)) {
-    final rec = modelFor(language, models: models);
-    if (rec != null && rec.isDownloaded(dir)) {
-      return _choiceFor(dir, rec, language);
-    }
+  pick ??= modelFor(language, models: models);
+  if (pick == null || !pick.isDownloaded(dir)) {
+    pick = null;
     for (final m in models) {
       if (m.supports(language) && m.isDownloaded(dir)) {
-        return _choiceFor(dir, m, language);
+        pick = m;
+        break;
       }
     }
   }
-  return (
-    config: senseVoiceConfig(dir, language),
-    selfPunctuating: false,
-    funasr: false
-  );
-}
-
-({sherpa_onnx.OfflineRecognizerConfig config, bool selfPunctuating, bool funasr})
-    _choiceFor(String dir, DedicatedModel m, String language) {
-  if (m.kind == 'funasr-llm') {
+  if (pick == null) return null;
+  if (pick.kind == 'funasr-llm') {
     // [config] is a placeholder — never instantiated when [funasr].
-    return (
-      config: senseVoiceConfig(dir, language),
-      selfPunctuating: true,
-      funasr: true
-    );
+    return (config: null, selfPunctuating: true, funasr: true);
   }
   return (
-    config: m.buildConfig(dir),
-    selfPunctuating: m.selfPunctuating,
+    config: pick.buildConfig(dir),
+    selfPunctuating: pick.selfPunctuating,
     funasr: false
   );
 }
-
-sherpa_onnx.OfflineRecognizerConfig senseVoiceConfig(
-    String dir, String language) => sherpa_onnx.OfflineRecognizerConfig(
-      model: sherpa_onnx.OfflineModelConfig(
-        senseVoice: sherpa_onnx.OfflineSenseVoiceModelConfig(
-          model: p.join(dir, 'sensevoice/model.int8.onnx'),
-          language: language,
-          useInverseTextNormalization: true,
-        ),
-        tokens: p.join(dir, 'sensevoice/tokens.txt'),
-        numThreads: 2,
-      ),
-    );
 
 /// Punctuation recognizer built from the shared CT-Transformer model;
 /// null when it has not been downloaded. Callers skip this for

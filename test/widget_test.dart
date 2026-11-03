@@ -2,17 +2,25 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:voloc/app_settings.dart';
 import 'package:voloc/main.dart';
 
 import 'path_provider_mock.dart';
 
 void main() {
+  // The tests assert on the Traditional Chinese UI strings.
+  Future<void> pumpApp(WidgetTester tester) async {
+    kSettings.localeCode = 'zhHant';
+    addTearDown(() => kSettings.localeCode = 'system');
+    await tester.pumpWidget(const VolocApp());
+  }
+
   testWidgets('home is the conversation list; FAB starts a new conversation',
       (tester) async {
     mockPathProvider();
     SharedPreferences.setMockInitialValues({'asr.onboarding.done': '1'});
 
-    await tester.pumpWidget(const VolocApp());
+    await pumpApp(tester);
     await tester.pumpAndSettle();
 
     // Home is the conversation list (empty at first).
@@ -33,26 +41,27 @@ void main() {
     expect(find.byType(TextField), findsOneWidget);
     expect(find.byIcon(Icons.mic_rounded), findsOneWidget);
 
-    // Settings is a full page now.
+    // Settings is a full page now; the model section sits below the new
+    // appearance/language sections, so scroll to it.
     await tester.tap(find.byIcon(Icons.settings_outlined));
     await tester.pumpAndSettle();
     expect(find.text('預設轉錄語言'), findsOneWidget);
+    await tester.dragUntilVisible(
+        find.text('模型'), find.byType(ListView), const Offset(0, -100));
+    await tester.pumpAndSettle();
     expect(find.text('模型'), findsOneWidget);
   });
 
-  testWidgets('first launch shows the onboarding wizard; skipping lands home',
+  testWidgets('first launch shows the onboarding wizard (no skip hatch)',
       (tester) async {
     mockPathProvider();
     SharedPreferences.setMockInitialValues({});
 
-    await tester.pumpWidget(const VolocApp());
+    await pumpApp(tester);
     await tester.pumpAndSettle();
 
-    expect(find.text('歡迎使用即時轉錄'), findsOneWidget);
-    await tester.tap(find.text('略過，先用內建模型'));
-    await tester.pumpAndSettle();
-    expect(find.text('歡迎使用即時轉錄'), findsNothing);
-    expect(find.text('對話記錄'), findsOneWidget);
+    expect(find.text('歡迎使用 Voloc'), findsOneWidget);
+    expect(find.text('略過，先用內建模型'), findsNothing);
   });
 
   testWidgets('small screens do not overflow the quick picker',
@@ -64,7 +73,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    await tester.pumpWidget(const VolocApp());
+    await pumpApp(tester);
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('新增對話'));
