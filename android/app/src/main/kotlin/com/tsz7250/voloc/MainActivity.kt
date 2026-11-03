@@ -35,9 +35,35 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        val audioEncoder = AacAdtsEncoder()
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            AUDIO_ENCODER_CHANNEL
+        ).setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "begin" -> {
+                        audioEncoder.begin(call.argument<String>("path")!!)
+                        result.success(null)
+                    }
+                    "encode" -> {
+                        audioEncoder.encode(call.arguments as ByteArray)
+                        result.success(null)
+                    }
+                    "finish" -> {
+                        audioEncoder.finish()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            } catch (e: Exception) {
+                result.error("encode", e.message, null)
+            }
+        }
     }
 
     private companion object {
         const val RECORDING_CHANNEL = "voloc/recording_service"
+        const val AUDIO_ENCODER_CHANNEL = "voloc/audio_encoder"
     }
 }

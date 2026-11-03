@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -12,6 +13,11 @@ typedef ConversationEntry = ({
   String content,
   DateTime modified,
 });
+
+/// Per-conversation sidecar data: saved audio duration in seconds (the
+/// resume time base for segment tags) and one start time per transcript
+/// line (null = untagged line).
+typedef TranscriptMeta = ({double audioSeconds, List<double?> starts});
 
 /// File-backed conversation storage: one plain-text file per conversation in
 /// the app documents directory. Lines map 1:1 to transcript segments — the
@@ -63,9 +69,69 @@ class TranscriptStore {
   /// Synchronous read for opening a conversation (small text files).
   String readSync(String path) => File(path).readAsStringSync();
 
+  /// Sidecar paths: compressed audio (AAC-ADTS, byte-appendable across
+  /// sessions) and the JSON meta file. The `.times` extension keeps the
+  /// sidecar out of [list] (which only lists .txt).
+  static String audioPath(String txtPath) => p.setExtension(txtPath, '.aac');
+  static String metaPath(String txtPath) => p.setExtension(txtPath, '.times');
+
+  /// Read the sidecar meta; missing or corrupt file → empty meta.
+  TranscriptMeta readMeta(String txtPath) {
+    try {
+      final f = File(metaPath(txtPath));
+      if (!f.existsSync()) return (audioSeconds: 0.0, starts: <double?>[]);
+      final map = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+      return (
+        audioSeconds: (map['audioSeconds'] as num?)?.toDouble() ?? 0.0,
+        starts: <double?>[
+          for (final v in (map['starts'] as List? ?? const []))
+            (v as num?)?.toDouble(),
+        ],
+      );
+    } catch (_) {
+      return (audioSeconds: 0.0, starts: <double?>[]);
+    }
+  }
+
+  void writeMeta(String txtPath,
+      {required double audioSeconds, required List<double?> starts}) {
+    File(metaPath(txtPath)).writeAsStringSync(jsonEncode({
+      'audioSeconds': audioSeconds,
+      'starts': starts,
+    }));
+  }
+
+  /// Append one segment start time (null = untagged line), keeping the
+  /// starts list aligned with the txt lines.
+  void appendStart(String txtPath, double? start) {
+    final meta = readMeta(txtPath);
+    writeMeta(txtPath,
+        audioSeconds: meta.audioSeconds, starts: [...meta.starts, start]);
+  }
+
+  /// Update the saved audio duration (called when a recording session ends).
+  void setAudioSeconds(String txtPath, double seconds) {
+    final meta = readMeta(txtPath);
+    writeMeta(txtPath, audioSeconds: seconds, starts: meta.starts);
+  }
+
+  void _deleteSidecar(String path) {
+    final f = File(path);
+    if (f.existsSync()) f.deleteSync();
+  }
+
+  void _renameSidecar(String from, String to) {
+    final f = File(from);
+    if (f.existsSync()) f.renameSync(to);
+  }
+
   /// Delete a conversation file. Synchronous: deletion is one syscall and
   /// callers refresh the list right after.
-  void delete(String path) => File(path).deleteSync();
+  void delete(String path) {
+    File(path).deleteSync();
+    _deleteSidecar(audioPath(path));
+    _deleteSidecar(metaPath(path));
+  }
 
   /// Rename a conversation file. [newTitle] is sanitized to legal filename
   /// characters. Synchronous like [delete]: one syscall, callers refresh the
@@ -82,6 +148,8 @@ class TranscriptStore {
       n++;
     }
     File(path).renameSync(target);
+    _renameSidecar(audioPath(path), audioPath(target));
+    _renameSidecar(metaPath(path), metaPath(target));
   }
 
   /// Replace one line of a conversation file; [text] == null deletes it.
@@ -165,3 +233,22 @@ class TranscriptStore {
     );
   }
 }
+
+/// `MM:SS` (rolls to `H:MM:SS` from one hour) for export time tags.
+String formatTimestamp(double seconds) {
+  final s = seconds.floor();
+  String two(int v) => v.toString().padLeft(2, '0');
+  final h = s ~/ 3600;
+  final m = (s % 3600) ~/ 60;
+  final sec = s % 60;
+  return h > 0 ? '$h:${two(m)}:${two(sec)}' : '${two(m)}:${two(sec)}';
+}
+
+/// Zip transcript lines with their segment start times; lines without a
+/// time stay plain.
+String buildTimedText(List<String> lines, List<double?> starts) => [
+      for (var i = 0; i < lines.length; i++)
+        i < starts.length && starts[i] != null
+            ? '[${formatTimestamp(starts[i]!)}] ${lines[i]}'
+            : lines[i]
+    ].join('\n');

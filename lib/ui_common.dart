@@ -1,7 +1,13 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import 'app_settings.dart';
 import 'l10n/app_localizations.dart';
+import 'transcript_store.dart';
 
 /// Shared UI atoms used on every page — section headers, value rows,
 /// confirm dialogs, progress bars — so spacing, typography and colors
@@ -80,4 +86,73 @@ class RoundedProgress extends StatelessWidget {
       borderRadius: BorderRadius.circular(3),
     );
   }
+}
+
+/// Export options for one conversation: plain text, timestamped text (when
+/// the sidecar carries any segment times) and the saved AAC audio (when a
+/// recording is not still appending to it).
+Future<void> showExportSheet(
+  BuildContext context, {
+  required String title,
+  required String txtPath,
+  bool recording = false,
+}) async {
+  final l10n = AppLocalizations.of(context)!;
+  final store = TranscriptStore();
+  final meta = store.readMeta(txtPath);
+  final hasTags = meta.starts.any((s) => s != null);
+  final aacPath = TranscriptStore.audioPath(txtPath);
+  final aac = File(aacPath);
+  final hasAudio = !recording && aac.existsSync() && aac.lengthSync() > 0;
+
+  Future<void> shareTimed() async {
+    final lines = File(txtPath)
+        .readAsStringSync()
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    final tmp = await getTemporaryDirectory();
+    final f = File(p.join(tmp.path,
+        '${p.basenameWithoutExtension(txtPath)}_timed.txt'));
+    await f.writeAsString(buildTimedText(lines, meta.starts));
+    await SharePlus.instance
+        .share(ShareParams(files: [XFile(f.path)], text: title));
+  }
+
+  await showModalBottomSheet<void>(
+    context: context,
+    builder: (sheetContext) => SafeArea(
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(
+          leading: const Icon(Icons.text_snippet_outlined),
+          title: Text(l10n.exportPlainText),
+          onTap: () {
+            Navigator.pop(sheetContext);
+            SharePlus.instance
+                .share(ShareParams(files: [XFile(txtPath)], text: title));
+          },
+        ),
+        ListTile(
+          leading: const Icon(Icons.schedule_outlined),
+          title: Text(l10n.exportTimedText),
+          enabled: hasTags,
+          onTap: () {
+            Navigator.pop(sheetContext);
+            shareTimed();
+          },
+        ),
+        ListTile(
+          leading: const Icon(Icons.audiotrack_rounded),
+          title: Text(l10n.exportAudio),
+          enabled: hasAudio,
+          onTap: () {
+            Navigator.pop(sheetContext);
+            SharePlus.instance
+                .share(ShareParams(files: [XFile(aacPath)], text: title));
+          },
+        ),
+      ]),
+    ),
+  );
 }

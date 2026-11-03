@@ -37,6 +37,21 @@ class AppLocalizationsZh extends AppLocalizations {
   String get share => '分享';
 
   @override
+  String get export => '匯出';
+
+  @override
+  String get exportPlainText => '純文字（.txt）';
+
+  @override
+  String get exportTimedText => '時間標記文字（.txt）';
+
+  @override
+  String get exportAudio => '音訊（.aac）';
+
+  @override
+  String get audioSaveFailed => '無法儲存錄音音訊';
+
+  @override
   String get delete => '刪除';
 
   @override
@@ -370,6 +385,21 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get share => '分享';
 
   @override
+  String get export => '导出';
+
+  @override
+  String get exportPlainText => '纯文本（.txt）';
+
+  @override
+  String get exportTimedText => '带时间标记文本（.txt）';
+
+  @override
+  String get exportAudio => '音频（.aac）';
+
+  @override
+  String get audioSaveFailed => '无法保存录音音频';
+
+  @override
   String get delete => '删除';
 
   @override
@@ -701,6 +731,21 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get share => '分享';
+
+  @override
+  String get export => '匯出';
+
+  @override
+  String get exportPlainText => '純文字（.txt）';
+
+  @override
+  String get exportTimedText => '時間標記文字（.txt）';
+
+  @override
+  String get exportAudio => '音訊（.aac）';
+
+  @override
+  String get audioSaveFailed => '無法儲存錄音音訊';
 
   @override
   String get delete => '刪除';

@@ -197,11 +197,6 @@ class _HistoryPageState extends State<HistoryPage> {
     }
   }
 
-  void _share(ConversationEntry e) {
-    SharePlus.instance.share(
-        ShareParams(files: [XFile(e.path)], text: e.title));
-  }
-
   String _bucketLabel(DateTime d) {
     final l10n = AppLocalizations.of(context)!;
     final now = DateTime.now();
@@ -434,7 +429,9 @@ class _HistoryPageState extends State<HistoryPage> {
                 tooltip: AppLocalizations.of(context)!.more,
                 onSelected: (v) {
                   if (v == 'rename') _rename(e);
-                  if (v == 'share') _share(e);
+                  if (v == 'export') {
+                    showExportSheet(context, title: e.title, txtPath: e.path);
+                  }
                   if (v == 'delete') _delete(e);
                 },
                 itemBuilder: (_) => [
@@ -448,10 +445,10 @@ class _HistoryPageState extends State<HistoryPage> {
                     ),
                   ),
                   PopupMenuItem(
-                    value: 'share',
+                    value: 'export',
                     child: ListTile(
-                      leading: const Icon(Icons.share_outlined),
-                      title: Text(AppLocalizations.of(context)!.share),
+                      leading: const Icon(Icons.ios_share_outlined),
+                      title: Text(AppLocalizations.of(context)!.export),
                       contentPadding: EdgeInsets.zero,
                       visualDensity: VisualDensity.compact,
                     ),

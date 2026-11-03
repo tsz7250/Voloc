@@ -53,6 +53,9 @@ class FinalSegment {
   // True while pass 2 is still decoding — text holds the draft preview
   // until the final result replaces it in place.
   bool decoding = false;
+  // Segment start in seconds relative to the conversation's audio start
+  // (null for manual/editor lines). Drives timestamped exports.
+  double? start;
   FinalSegment(this.index, {this.raw = ''}) : text = raw;
 }
 
@@ -101,6 +104,10 @@ class AsrService extends ChangeNotifier {
   int _resetBarrier = -1;
   int _manualSeq = 0;
   String _draftRaw = '';
+
+  /// Samples fed to [acceptWaveform] for the current conversation (including
+  /// the resume base) — the audio-clock source for segment start times.
+  int samplesFed = 0;
 
   Isolate? _vadIsolate;
   Isolate? _asrIsolate;
@@ -227,7 +234,9 @@ class AsrService extends ChangeNotifier {
       // replaces it in place, so the live text never vanishes at a cut.
       if (message.index <= _resetBarrier) return;
       if (message.index > _maxIndex) _maxIndex = message.index;
-      finals.add(FinalSegment(message.index, raw: _draftRaw)..decoding = true);
+      finals.add(FinalSegment(message.index, raw: _draftRaw)
+        ..decoding = true
+        ..start = _segmentStart(message.samples));
       _setDraft('');
     } else if (message is _SegmentFound) {
       // A segment still decoding from before the last reset — drop it.
@@ -299,8 +308,22 @@ class AsrService extends ChangeNotifier {
   }
 
   void acceptWaveform(Float32List samples) {
+    samplesFed += samples.length;
     if (state != EngineState.ready) return;
     _vadSendPort?.send(_AudioChunk(samples));
+  }
+
+  /// Start time (seconds, relative to the conversation's audio) of the
+  /// segment that just finished: total samples fed minus the segment's own.
+  double _segmentStart(int segSamples) {
+    final start = (samplesFed - segSamples) / 16000;
+    return start < 0 ? 0 : start;
+  }
+
+  /// Set the audio-clock base for a (possibly resumed) conversation:
+  /// [seconds] of audio already saved for it.
+  void setAudioBase(double seconds) {
+    samplesFed = (seconds * 16000).round();
   }
 
   /// Clear transcript state for a fresh conversation; isolates stay alive.
@@ -495,7 +518,11 @@ class _AsrSegmentRequest {
 
 class _SegmentDetected {
   final int index;
-  const _SegmentDetected(this.index);
+
+  /// Segment audio length in samples — pairs with the engine's sample feed
+  /// counter to place the segment on the conversation's audio timeline.
+  final int samples;
+  const _SegmentDetected(this.index, {required this.samples});
 }
 
 class _SegmentFound {
@@ -654,7 +681,7 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
       var from = 0;
       for (final to in bounds) {
         final idx = segmentIndex++;
-        req.uiSendPort.send(_SegmentDetected(idx));
+        req.uiSendPort.send(_SegmentDetected(idx, samples: to - from));
         req.asrSegmentPort.send(_AsrSegmentRequest(
           index: idx,
           samples: Float32List.sublistView(segSamples, from, to),

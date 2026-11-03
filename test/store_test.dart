@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 import 'package:voloc/transcript_store.dart';
 
@@ -74,5 +77,97 @@ void main() {
 
     await store.saveLines(path, ['c']);
     expect(await store.read(path), 'c');
+  });
+
+  group('export sidecar', () {
+    test('audioPath and metaPath swap the extension', () {
+      expect(TranscriptStore.audioPath('/x/對話_1.txt'), '/x/對話_1.aac');
+      expect(TranscriptStore.metaPath('/x/對話_1.txt'), '/x/對話_1.times');
+    });
+
+    test('readMeta returns empty for missing and corrupt files', () async {
+      mockPathProvider();
+      final store = TranscriptStore();
+      final path = await store.append(null, 'x');
+
+      final meta = store.readMeta(path);
+      expect(meta.audioSeconds, 0.0);
+      expect(meta.starts, isEmpty);
+
+      File(TranscriptStore.metaPath(path)).writeAsStringSync('not json');
+      final bad = store.readMeta(path);
+      expect(bad.audioSeconds, 0.0);
+      expect(bad.starts, isEmpty);
+    });
+
+    test('appendStart keeps starts aligned with txt lines', () async {
+      mockPathProvider();
+      final store = TranscriptStore();
+      final path = await store.append(null, 'a');
+      await store.append(path, 'b');
+      store.appendStart(path, 0.0);
+      store.appendStart(path, 12.5);
+      store.appendStart(path, null);
+
+      final meta = store.readMeta(path);
+      expect(meta.starts, [0.0, 12.5, null]);
+    });
+
+    test('setAudioSeconds updates the duration only', () async {
+      mockPathProvider();
+      final store = TranscriptStore();
+      final path = await store.append(null, 'a');
+      store.appendStart(path, 3.0);
+
+      store.setAudioSeconds(path, 45.5);
+      final meta = store.readMeta(path);
+      expect(meta.audioSeconds, 45.5);
+      expect(meta.starts, [3.0]);
+    });
+
+    test('delete removes audio and meta sidecars', () async {
+      mockPathProvider();
+      final store = TranscriptStore();
+      final path = await store.append(null, 'x');
+      final aac = File(TranscriptStore.audioPath(path))
+        ..writeAsStringSync('a');
+      final times = File(TranscriptStore.metaPath(path))
+        ..writeAsStringSync('{}');
+
+      store.delete(path);
+      expect(aac.existsSync(), isFalse);
+      expect(times.existsSync(), isFalse);
+    });
+
+    test('rename moves audio and meta sidecars', () async {
+      mockPathProvider();
+      final store = TranscriptStore();
+      final path = await store.append(null, 'x');
+      File(TranscriptStore.audioPath(path)).writeAsStringSync('a');
+      File(TranscriptStore.metaPath(path)).writeAsStringSync('{}');
+
+      store.rename(path, '新名稱');
+      expect(File(TranscriptStore.audioPath(path)).existsSync(), isFalse);
+      final renamedAac =
+          File(p.setExtension(p.join(p.dirname(path), '新名稱.txt'), '.aac'));
+      expect(renamedAac.existsSync(), isTrue);
+    });
+  });
+
+  group('timed text', () {
+    test('formatTimestamp pads mm:ss and rolls to hours', () {
+      expect(formatTimestamp(0), '00:00');
+      expect(formatTimestamp(83.4), '01:23');
+      expect(formatTimestamp(3600), '1:00:00');
+      expect(formatTimestamp(3723.9), '1:02:03');
+    });
+
+    test('buildTimedText tags lines with known times only', () {
+      final out = buildTimedText(
+        ['你好', '世界', '無時間'],
+        [0.0, 65.0, null],
+      );
+      expect(out, '[00:00] 你好\n[01:05] 世界\n無時間');
+    });
   });
 }

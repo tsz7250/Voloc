@@ -154,6 +154,36 @@ abstract class AppLocalizations {
   /// **'分享'**
   String get share;
 
+  /// No description provided for @export.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'匯出'**
+  String get export;
+
+  /// No description provided for @exportPlainText.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'純文字（.txt）'**
+  String get exportPlainText;
+
+  /// No description provided for @exportTimedText.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'時間標記文字（.txt）'**
+  String get exportTimedText;
+
+  /// No description provided for @exportAudio.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'音訊（.aac）'**
+  String get exportAudio;
+
+  /// No description provided for @audioSaveFailed.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'無法儲存錄音音訊'**
+  String get audioSaveFailed;
+
   /// No description provided for @delete.
   ///
   /// In zh_Hant, this message translates to:

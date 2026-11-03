@@ -37,6 +37,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get share => 'Share';
 
   @override
+  String get export => 'Export';
+
+  @override
+  String get exportPlainText => 'Plain text (.txt)';
+
+  @override
+  String get exportTimedText => 'Timestamped text (.txt)';
+
+  @override
+  String get exportAudio => 'Audio (.aac)';
+
+  @override
+  String get audioSaveFailed => 'Couldn\'t save the audio recording';
+
+  @override
   String get delete => 'Delete';
 
   @override

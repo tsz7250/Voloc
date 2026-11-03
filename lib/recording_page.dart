@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:record/record.dart';
-import 'package:share_plus/share_plus.dart';
 
 import 'asr_service.dart';
 import 'conversation_setup.dart'
@@ -13,6 +12,7 @@ import 'conversation_setup.dart'
 import 'l10n/app_localizations.dart';
 import 'settings_page.dart';
 import 'transcript_store.dart';
+import 'ui_common.dart';
 
 /// Live recording page for one conversation. While recording, the transcript
 /// renders as a live list; otherwise the whole transcript is one editable
@@ -23,6 +23,10 @@ import 'transcript_store.dart';
 /// in the background; a no-op stub elsewhere.
 const MethodChannel _recordingService =
     MethodChannel('voloc/recording_service');
+
+/// Native AAC-ADTS encoder: the mic PCM stream is batched to it so every
+/// conversation keeps a playable, byte-appendable audio file.
+const MethodChannel _audioEncoder = MethodChannel('voloc/audio_encoder');
 
 class TranscriptScreen extends StatefulWidget {
   final AsrService asr;
@@ -67,6 +71,17 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   static const int _vadWindow = 512;
   StreamSubscription<Uint8List>? _micSub;
 
+  // Audio saving: PCM16 bytes batched to the native AAC-ADTS encoder.
+  // [_audioFailed] drops audio for the session (transcription unaffected).
+  // [_audioBase] is the conversation's saved audio seconds before this page
+  // opened — the resume base for both segment tags and the encoder clock.
+  final BytesBuilder _audioBuf = BytesBuilder(copy: false);
+  bool _audioFailed = false;
+  double _audioBase = 0;
+
+  String? get _aacPath =>
+      _savePath == null ? null : TranscriptStore.audioPath(_savePath!);
+
   AsrService get _asr => widget.asr;
 
   @override
@@ -100,6 +115,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       return; // unreadable — fall back to an empty conversation
     }
     if (!mounted) return;
+    _audioBase = _store.readMeta(path).audioSeconds;
     // Guard _saveFinalized: the loaded segments are already on disk and
     // must not be appended again (possibly into a fresh file).
     _committing = true;
@@ -127,7 +143,8 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   }
 
   // Append each finalized segment to this conversation's history file once
-  // its display text is final (waits for OpenCC in traditional mode).
+  // its display text is final (waits for OpenCC in traditional mode); the
+  // sidecar start time keeps the same line order.
   void _saveFinalized() {
     if (_committing) return;
     for (final seg in _asr.finals) {
@@ -137,6 +154,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       _pendingSaves++;
       _store.append(_savePath, seg.text).then((path) {
         _savePath = path;
+        _store.appendStart(path, seg.start);
       }).whenComplete(() {
         _pendingSaves--;
         if (mounted) setState(() {});
@@ -170,9 +188,27 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
         .map((l) => l.trim())
         .where((l) => l.isNotEmpty)
         .toList();
+    // Keep sidecar times for unchanged lines (positional match); edited,
+    // added or shifted lines lose their tag.
+    final oldLines = _savePath == null
+        ? const <String>[]
+        : _store.readSync(_savePath!).split('\n').map((l) => l.trim()).toList();
+    final oldStarts = _savePath == null
+        ? const <double?>[]
+        : _store.readMeta(_savePath!).starts;
     _asr.replaceTranscript(lines); // notifies → mirror writes the same text
     final path = await _store.saveLines(_savePath, lines);
     _savePath = path;
+    _store.writeMeta(path,
+        audioSeconds: _audioBase,
+        starts: [
+          for (var i = 0; i < lines.length; i++)
+            i < oldLines.length &&
+                    i < oldStarts.length &&
+                    lines[i] == oldLines[i]
+                ? oldStarts[i]
+                : null,
+        ]);
     _saved
       ..clear()
       ..addAll(_asr.finals.map((s) => s.index));
@@ -238,12 +274,34 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     // No reset here: resuming within the same conversation must keep the
     // transcript and continue the same history file.
 
+    // The audio file hangs off the transcript path — create it up front so
+    // recording sessions always write audio, even before the first segment.
+    _savePath ??= await _store.append(null, '');
+    _asr.setAudioBase(_audioBase);
+    if (!_audioFailed) {
+      try {
+        await _audioEncoder.invokeMethod<void>(
+            'begin', {'path': _aacPath});
+      } catch (_) {
+        _audioFailed = true;
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(AppLocalizations.of(context)!
+                  .audioSaveFailed)));
+        }
+      }
+    }
+
     _micSub = (await _recorder.startStream(const RecordConfig(
       encoder: AudioEncoder.pcm16bits,
       sampleRate: 16000,
       numChannels: 1,
     )))
         .listen((data) {
+      if (!_audioFailed) {
+        _audioBuf.add(data);
+        if (_audioBuf.length >= 65536) _flushAudio();
+      }
       final f = _toInt16Float32(data);
       // Feed the VAD exact 512-sample windows — matches the sherpa-onnx
       // official example; larger chunks left the VAD silent on device.
@@ -264,15 +322,33 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     _recordingService.invokeMethod<void>('start').catchError((_) {});
   }
 
+  /// Hand the batched PCM to the native encoder; a channel failure drops
+  /// audio for the rest of the session.
+  void _flushAudio() {
+    if (_audioFailed || _audioBuf.isEmpty) return;
+    final bytes = _audioBuf.takeBytes();
+    _audioEncoder.invokeMethod<void>('encode', bytes).catchError((_) {
+      _audioFailed = true;
+    });
+  }
+
   Future<void> _stop() async {
     _recordingService.invokeMethod<void>('stop').catchError((_) {});
     await _micSub?.cancel();
     _micSub = null;
     await _recorder.stop();
+    _flushAudio();
+    try {
+      await _audioEncoder.invokeMethod<void>('finish')
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
     _sampleBuffer.clear();
     _asr.flush(); // emit any trailing open segment
     _watch.stop();
     _ticker?.cancel();
+    // Persist the audio duration — the resume base for segment tags.
+    _audioBase = _asr.samplesFed / 16000;
+    if (_savePath != null) _store.setAudioSeconds(_savePath!, _audioBase);
     setState(() => _recording = false);
   }
 
@@ -415,9 +491,9 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
           if (_savePath != null)
             IconButton(
               icon: const Icon(Icons.share_outlined),
-              tooltip: l10n.share,
-              onPressed: () => SharePlus.instance.share(
-                  ShareParams(files: [XFile(_savePath!)], text: _title)),
+              tooltip: l10n.export,
+              onPressed: () => showExportSheet(context,
+                  title: _title, txtPath: _savePath!, recording: _recording),
             ),
           const SizedBox(width: 8),
         ],
