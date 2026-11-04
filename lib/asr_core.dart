@@ -1,0 +1,655 @@
+// Pure-Dart ASR pipeline pieces shared by the app (lib/) and the eval
+// scripts (scripts/). No Flutter imports: `dart run` cannot load
+// Flutter-bound libraries, and both sides must stay config-identical —
+// every parameter here was measured and mirrored once (see README 重測).
+
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:path/path.dart' as p;
+import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
+
+// ── Long-segment splitting ──
+
+/// Maximum audio seconds sent to pass 2 in one decode. Longer VAD segments
+/// are split so phone decode latency stays bounded — sherpa's VAD lets
+/// segments grow unbounded (maxSpeechDuration only raises the threshold, it
+/// does not hard-cut; measured up to 194s on continuous speech).
+const int kMaxSegmentSeconds = 30;
+
+/// Split [samples] longer than [maxSeconds] into pieces. Each cut lands at
+/// the end of the quietest [windowMs] window within [searchSeconds] before
+/// the deadline — silero's official strategy of cutting at the most recent
+/// breath pause. A tail shorter than 1s folds into the previous piece.
+/// Returns cut positions in samples; empty when no split is needed.
+List<int> splitLongSegment(
+  Float32List samples, {
+  int sampleRate = 16000,
+  int maxSeconds = kMaxSegmentSeconds,
+  int searchSeconds = 2,
+  int windowMs = 150,
+}) {
+  final maxLen = maxSeconds * sampleRate;
+  if (samples.length <= maxLen) return const [];
+
+  final searchLen = searchSeconds * sampleRate;
+  final winLen = windowMs * sampleRate ~/ 1000;
+  final cuts = <int>[];
+  var start = 0;
+  while (samples.length - start > maxLen) {
+    final deadline = start + maxLen;
+    final searchStart =
+        deadline - searchLen < start ? start : deadline - searchLen;
+    var bestCut = deadline; // fallback: hard cut
+    var bestRms = double.infinity;
+    for (var pos = searchStart; pos + winLen <= deadline; pos += winLen) {
+      var sum = 0.0;
+      for (var i = pos; i < pos + winLen; i++) {
+        final v = samples[i];
+        sum += v * v;
+      }
+      final rms = sum / winLen;
+      if (rms < bestRms) {
+        bestRms = rms;
+        bestCut = pos + winLen;
+      }
+    }
+    cuts.add(bestCut);
+    start = bestCut;
+  }
+  // A tail under 1s decodes to nothing useful — fold it into the last piece.
+  if (cuts.isNotEmpty && samples.length - cuts.last < sampleRate) {
+    cuts.removeLast();
+  }
+  return cuts;
+}
+
+// ── VAD / punctuation configs ──
+
+/// Silero VAD: emit a segment after 0.5s of silence, cap segments at 10s
+/// so continuous speech never backs up.
+sherpa_onnx.VadModelConfig vadConfig(String dir) => sherpa_onnx.VadModelConfig(
+      sileroVad: sherpa_onnx.SileroVadModelConfig(
+        model: p.join(dir, 'silero_vad.onnx'),
+        threshold: 0.1,
+        minSilenceDuration: 0.5,
+        minSpeechDuration: 0.25,
+        maxSpeechDuration: 5.0,
+      ),
+      sampleRate: 16000,
+      numThreads: 1,
+      // flip to true only when tuning VAD — logs every window in release too
+      debug: false,
+    );
+
+/// Offline punctuation recognizer over a CT-Transformer model [modelFile];
+/// null when the file is missing.
+sherpa_onnx.OfflinePunctuation? punctuationAt(String modelFile) {
+  if (!File(modelFile).existsSync()) return null;
+  return sherpa_onnx.OfflinePunctuation(
+    config: sherpa_onnx.OfflinePunctuationConfig(
+      model: sherpa_onnx.OfflinePunctuationModelConfig(
+        ctTransformer: modelFile,
+        numThreads: 1,
+        debug: false,
+      ),
+    ),
+  );
+}
+
+/// Punctuation recognizer built from the shared CT-Transformer model;
+/// null when it has not been downloaded. Callers skip this for
+/// self-punctuating models (Whisper).
+sherpa_onnx.OfflinePunctuation? createPunctuation(String dir) =>
+    punctuationAt(p.join(dir, 'punct', 'model.onnx'));
+
+// ── Downloadable dedicated (per-language) models ──
+//
+// Models are fetched as individual files from the official sherpa-onnx
+// HuggingFace mirrors — no archives to unpack.
+
+/// Legacy stored value meaning "use the recommended model for the language".
+const String bundledId = 'bundled';
+
+/// One downloadable file of a [DedicatedModel]: [dir] is the subdirectory
+/// under the models dir, [name] the on-disk filename, fetched from [url]
+/// and verified against [sizeBytes].
+class DownloadFile {
+  final String dir;
+  final String name;
+  final String url;
+  final int sizeBytes;
+  const DownloadFile(this.dir, this.name, this.url, this.sizeBytes);
+}
+
+/// A downloadable dedicated model. [id] is also the on-disk directory name;
+/// [language] is a comma-separated list of target languages (e.g. 'zh,yue,en').
+class DedicatedModel {
+  final String id;
+  final String language;
+  /// Recognizer family — 'paraformer' | 'sensevoice' | 'transducer' |
+  /// 'moonshine2' | 'funasr-llm'. Contract shared with scripts/transcribe.dart.
+  final String kind;
+  final String label;
+  final String note;
+  final List<DownloadFile> files;
+
+  /// True when the model emits punctuation by itself (Whisper); every other
+  /// model is paired with the shared punctuation model by default.
+  final bool selfPunctuating;
+
+  /// Online draft models only: transducer blank penalty. The X-ASR int8
+  /// export falls into blank-emission loops at the default 0 — 1.5 unsticks
+  /// it (measured, build/draft-eval).
+  final double blankPenalty;
+  const DedicatedModel({
+    required this.id,
+    required this.language,
+    required this.kind,
+    required this.label,
+    required this.note,
+    required this.files,
+    this.selfPunctuating = false,
+    this.blankPenalty = 0.0,
+  });
+
+  /// All model files (punct is optional) present with the expected size.
+  bool isDownloaded(String modelsDir) {
+    for (final f in files.where((f) => f.dir == id)) {
+      final file = File(p.join(modelsDir, f.dir, f.name));
+      if (!file.existsSync() || file.lengthSync() != f.sizeBytes) return false;
+    }
+    return true;
+  }
+
+  /// True when [language] is one of this model's target languages.
+  bool supports(String language) => this.language.split(',').contains(language);
+
+  int get totalBytes => files.fold(0, (a, f) => a + f.sizeBytes);
+
+  sherpa_onnx.OfflineRecognizerConfig buildConfig(String modelsDir) =>
+      offlineConfigFor(kind, p.join(modelsDir, id));
+}
+
+const String _hf =
+    'https://huggingface.co/csukuangfj/sherpa-onnx-';
+
+/// Full HF host base for non-csukuangfj repos (draft models).
+const String _hfBase = 'https://huggingface.co/';
+
+/// Shared punctuation model (CT-Transformer, zh+en) — used by every model
+/// except Whisper, which punctuates by itself.
+const DownloadFile punctFile = DownloadFile(
+    'punct',
+    'model.onnx',
+    '${_hf}punct-ct-transformer-zh-en-vocab272727-2024-04-12/resolve/main/model.onnx',
+    294372519);
+
+/// The punctuation model as a standalone downloadable unit — lets SenseVoice
+/// users (no dedicated model) add punctuation too. Never listed as an ASR
+/// model (language is empty so it never matches a language filter).
+const DedicatedModel punctModel = DedicatedModel(
+  id: 'punct',
+  language: '',
+  kind: 'none',
+  label: '標點模型',
+  note: '自動加標點（Whisper 免）',
+  files: [punctFile],
+);
+
+const List<DedicatedModel> dedicatedModels = [
+  DedicatedModel(
+    id: 'paraformer-zh',
+    language: 'zh',
+    kind: 'paraformer',
+    label: 'Paraformer 中文',
+    note: '輕量・快',
+    files: [
+      DownloadFile(
+          'paraformer-zh',
+          'model.int8.onnx',
+          '${_hf}paraformer-zh-2023-09-14/resolve/main/model.int8.onnx',
+          243371218),
+      DownloadFile(
+          'paraformer-zh',
+          'tokens.txt',
+          '${_hf}paraformer-zh-2023-09-14/resolve/main/tokens.txt',
+          75756),
+    ],
+  ),
+  DedicatedModel(
+    id: 'funasr-nano',
+    language: 'zh',
+    kind: 'funasr-llm',
+    label: 'Fun-ASR-Nano',
+    note: '最高準確・自帶標點',
+    selfPunctuating: true,
+    files: [
+      DownloadFile(
+          'funasr-nano',
+          'funasr-encoder-f16.gguf',
+          'https://huggingface.co/FunAudioLLM/Fun-ASR-Nano-GGUF/resolve/main/funasr-encoder-f16.gguf',
+          469331008),
+      DownloadFile(
+          'funasr-nano',
+          'qwen3-0.6b-q4km.gguf',
+          'https://huggingface.co/FunAudioLLM/Fun-ASR-Nano-GGUF/resolve/main/qwen3-0.6b-q4km.gguf',
+          484219776),
+    ],
+  ),
+  DedicatedModel(
+    id: 'wenet-yue',
+    language: 'yue',
+    kind: 'wenet-ctc',
+    label: 'WSYue Conformer',
+    note: '最高準確・yue 專門訓練',
+    files: [
+      DownloadFile(
+          'wenet-yue',
+          'model.int8.onnx',
+          '${_hfBase}csukuangfj/sherpa-onnx-wenetspeech-yue-u2pp-conformer-ctc-zh-en-cantonese-int8-2025-09-10/resolve/main/model.int8.onnx',
+          134698500),
+      DownloadFile(
+          'wenet-yue',
+          'tokens.txt',
+          '${_hfBase}csukuangfj/sherpa-onnx-wenetspeech-yue-u2pp-conformer-ctc-zh-en-cantonese-int8-2025-09-10/resolve/main/tokens.txt',
+          85361),
+    ],
+  ),
+  DedicatedModel(
+    id: 'parakeet-v2',
+    language: 'en',
+    kind: 'transducer',
+    label: 'Parakeet TDT v2',
+    note: '最高準確・較大',
+    files: [
+      DownloadFile(
+          'parakeet-v2',
+          'encoder.int8.onnx',
+          '${_hf}nemo-parakeet-tdt-0.6b-v2-int8/resolve/main/encoder.int8.onnx',
+          652184296),
+      DownloadFile(
+          'parakeet-v2',
+          'decoder.int8.onnx',
+          '${_hf}nemo-parakeet-tdt-0.6b-v2-int8/resolve/main/decoder.int8.onnx',
+          7257753),
+      DownloadFile(
+          'parakeet-v2',
+          'joiner.int8.onnx',
+          '${_hf}nemo-parakeet-tdt-0.6b-v2-int8/resolve/main/joiner.int8.onnx',
+          1739080),
+      DownloadFile(
+          'parakeet-v2',
+          'tokens.txt',
+          '${_hf}nemo-parakeet-tdt-0.6b-v2-int8/resolve/main/tokens.txt',
+          9384),
+    ],
+  ),
+  DedicatedModel(
+    id: 'moonshine-v2-en',
+    language: 'en',
+    kind: 'moonshine2',
+    label: 'Moonshine v2 英文',
+    note: '推薦・輕量・自帶標點',
+    selfPunctuating: true,
+    files: [
+      DownloadFile(
+          'moonshine-v2-en',
+          'encoder_model.ort',
+          'https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-en-quantized-2026-02-27/resolve/main/encoder_model.ort',
+          31326816),
+      DownloadFile(
+          'moonshine-v2-en',
+          'decoder_model_merged.ort',
+          'https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-en-quantized-2026-02-27/resolve/main/decoder_model_merged.ort',
+          109424400),
+      DownloadFile(
+          'moonshine-v2-en',
+          'tokens.txt',
+          'https://huggingface.co/csukuangfj2/sherpa-onnx-moonshine-base-en-quantized-2026-02-27/resolve/main/tokens.txt',
+          549350),
+    ],
+  ),
+];
+
+/// The recommended model for [language] — used to preselect the wizard and to
+/// mark suggestions. Null when the language has no downloadable dedicated
+/// model.
+DedicatedModel? modelFor(String language,
+    {List<DedicatedModel> models = dedicatedModels}) {
+  final String want;
+  switch (language) {
+    case 'zh':
+      want = 'funasr-nano';
+    case 'yue':
+      want = 'wenet-yue'; // test_audio 實測 CER 5.4%（內建 SenseVoice 5.7%）
+    case 'en':
+      want = 'moonshine-v2-en';
+    default:
+      return null;
+  }
+  for (final m in models) {
+    if (m.id == want) return m;
+  }
+  return null;
+}
+
+/// The model with [id] across dedicated and draft lists — null when unknown.
+DedicatedModel? modelById(String id) {
+  for (final list in const [dedicatedModels, draftModels]) {
+    for (final m in list) {
+      if (m.id == id) return m;
+    }
+  }
+  return null;
+}
+
+/// Like [modelById] but also resolves the standalone punctuation model —
+/// download tasks carry its id too. UI listings use [modelById] (punct is
+/// listed separately); download tracking uses this.
+DedicatedModel? anyModelById(String id) =>
+    modelById(id) ?? (id == punctModel.id ? punctModel : null);
+
+/// Human readable model size for listings.
+String modelSizeLabel(int bytes) {
+  final gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return '${gb.toStringAsFixed(1)} GB';
+  return '${(bytes / (1024 * 1024)).round()} MB';
+}
+
+// ── Pass 1 (draft) downloadable upgrades ──
+//
+// Per-language streaming models (test_audio 實測: zh CER 8.6, en WER 3.1,
+// yue CER 29.8; the retired bundled bilingual measured 10.7 / 9.5 / 89.6).
+// Auto-downloaded in the background like punctuation (no settings section).
+
+const DedicatedModel draftZh2025 = DedicatedModel(
+  id: 'draft-zh-2025',
+  language: 'zh',
+  kind: 'online',
+  label: '草稿 zipformer 2025',
+  note: '',
+  files: [
+    DownloadFile(
+        'draft-zh-2025',
+        'encoder.int8.onnx',
+        '${_hfBase}csukuangfj/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/resolve/main/encoder.int8.onnx',
+        161141793),
+    DownloadFile(
+        'draft-zh-2025',
+        'decoder.onnx',
+        '${_hfBase}csukuangfj/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/resolve/main/decoder.onnx',
+        5165083),
+    DownloadFile(
+        'draft-zh-2025',
+        'joiner.int8.onnx',
+        '${_hfBase}csukuangfj/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/resolve/main/joiner.int8.onnx',
+        1033416),
+    DownloadFile(
+        'draft-zh-2025',
+        'tokens.txt',
+        '${_hfBase}csukuangfj/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30/resolve/main/tokens.txt',
+        20628),
+  ],
+);
+
+const DedicatedModel draftEnXasr = DedicatedModel(
+  id: 'draft-en-xasr',
+  language: 'en',
+  kind: 'online',
+  label: '草稿 X-ASR',
+  note: '',
+  blankPenalty: 1.5,
+  files: [
+    DownloadFile(
+        'draft-en-xasr',
+        'encoder.int8.onnx',
+        '${_hfBase}Luigi/x-asr-zh-en-streaming-base-onnx-demo/resolve/main/encoder.int8.onnx',
+        154891398),
+    DownloadFile(
+        'draft-en-xasr',
+        'decoder.onnx',
+        '${_hfBase}Luigi/x-asr-zh-en-streaming-base-onnx-demo/resolve/main/decoder.onnx',
+        11309085),
+    DownloadFile(
+        'draft-en-xasr',
+        'joiner.int8.onnx',
+        '${_hfBase}Luigi/x-asr-zh-en-streaming-base-onnx-demo/resolve/main/joiner.int8.onnx',
+        2581422),
+    DownloadFile(
+        'draft-en-xasr',
+        'tokens.txt',
+        '${_hfBase}Luigi/x-asr-zh-en-streaming-base-onnx-demo/resolve/main/tokens.txt',
+        59240),
+  ],
+);
+
+const DedicatedModel draftYuePara = DedicatedModel(
+  id: 'draft-yue-para',
+  language: 'yue',
+  kind: 'online-paraformer',
+  label: '草稿 Paraformer 粵語',
+  note: '',
+  files: [
+    DownloadFile(
+        'draft-yue-para',
+        'encoder.int8.onnx',
+        '${_hfBase}csukuangfj/sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en/resolve/main/encoder.int8.onnx',
+        166362800),
+    DownloadFile(
+        'draft-yue-para',
+        'decoder.int8.onnx',
+        '${_hfBase}csukuangfj/sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en/resolve/main/decoder.int8.onnx',
+        72062549),
+    DownloadFile(
+        'draft-yue-para',
+        'tokens.txt',
+        '${_hfBase}csukuangfj/sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en/resolve/main/tokens.txt',
+        81289),
+  ],
+);
+
+const List<DedicatedModel> draftModels = [
+  draftZh2025,
+  draftEnXasr,
+  draftYuePara
+];
+
+/// The draft upgrade for [language] — null when none exists.
+DedicatedModel? draftModelFor(String language,
+    {List<DedicatedModel> models = draftModels}) {
+  for (final m in models) {
+    if (m.language == language) return m;
+  }
+  return null;
+}
+
+/// Onboarding download list for the wizard: the chosen model per selected
+/// language, the shared punctuation model when any chosen model needs it
+/// (and it is not already on disk), and each selected language's draft
+/// upgrade. Deduped by id; order: chosen models, punctuation, drafts.
+List<DedicatedModel> onboardingTargets(
+  Set<String> langs,
+  Map<String, String> choice, {
+  String? modelsDir,
+  List<DedicatedModel> models = dedicatedModels,
+  List<DedicatedModel> drafts = draftModels,
+}) {
+  final out = <DedicatedModel>[];
+  final seen = <String>{};
+  void add(DedicatedModel m) {
+    if (seen.add(m.id)) out.add(m);
+  }
+
+  var needsPunct = false;
+  for (final lang in langs) {
+    final id = choice[lang];
+    if (id == null || id == bundledId) continue;
+    for (final m in models) {
+      if (m.id == id) {
+        add(m);
+        if (!m.selfPunctuating) needsPunct = true;
+        break;
+      }
+    }
+  }
+  if (needsPunct &&
+      (modelsDir == null || !punctModel.isDownloaded(modelsDir))) {
+    add(punctModel);
+  }
+  for (final lang in langs) {
+    final d = draftModelFor(lang, models: drafts);
+    if (d != null) add(d);
+  }
+  return out;
+}
+
+/// Pass 1 (draft): the per-language downloaded upgrade. Null when the
+/// upgrade is not on disk — the engine runs without live partials until the
+/// background download lands (there is no bundled streaming model).
+sherpa_onnx.OnlineRecognizerConfig? draftConfig(String dir,
+    {String language = 'zh'}) {
+  final m = draftModelFor(language);
+  if (m == null || !m.isDownloaded(dir)) return null;
+  return draftConfigFor(m, dir);
+}
+
+/// Pass 1 (draft) online recognizer config for a downloaded draft [m] —
+/// streaming Paraformer (yue) uses a different config shape than the
+/// zipformer transducers.
+sherpa_onnx.OnlineRecognizerConfig draftConfigFor(
+    DedicatedModel m, String dir) {
+  if (m.kind == 'online-paraformer') {
+    return sherpa_onnx.OnlineRecognizerConfig(
+      model: sherpa_onnx.OnlineModelConfig(
+        paraformer: sherpa_onnx.OnlineParaformerModelConfig(
+          encoder: p.join(dir, m.id, 'encoder.int8.onnx'),
+          decoder: p.join(dir, m.id, 'decoder.int8.onnx'),
+        ),
+        tokens: p.join(dir, m.id, 'tokens.txt'),
+        numThreads: 2,
+      ),
+      blankPenalty: m.blankPenalty,
+    );
+  }
+  return sherpa_onnx.OnlineRecognizerConfig(
+    model: sherpa_onnx.OnlineModelConfig(
+      transducer: sherpa_onnx.OnlineTransducerModelConfig(
+        encoder: p.join(dir, m.id, 'encoder.int8.onnx'),
+        decoder: p.join(dir, m.id, 'decoder.onnx'),
+        joiner: p.join(dir, m.id, 'joiner.int8.onnx'),
+      ),
+      tokens: p.join(dir, m.id, 'tokens.txt'),
+      modelType: 'zipformer2',
+      numThreads: 2,
+    ),
+    blankPenalty: m.blankPenalty,
+  );
+}
+
+/// Offline recognizer config for a downloaded model of [kind] in [dir].
+/// The shape per kind must match the model's on-disk layout exactly
+/// (file names, modelType) — see [DedicatedModel.files]. [tokens] overrides
+/// the default tokens.txt (script-side custom exports); Whisper always uses
+/// its own base.en-tokens.txt.
+sherpa_onnx.OfflineRecognizerConfig offlineConfigFor(String kind, String dir,
+    {String? tokens}) {
+  switch (kind) {
+    case 'paraformer':
+      return sherpa_onnx.OfflineRecognizerConfig(
+        model: sherpa_onnx.OfflineModelConfig(
+          paraformer: sherpa_onnx.OfflineParaformerModelConfig(
+              model: p.join(dir, 'model.int8.onnx')),
+          tokens: tokens ?? p.join(dir, 'tokens.txt'),
+          numThreads: 2,
+        ),
+      );
+    case 'whisper':
+      return sherpa_onnx.OfflineRecognizerConfig(
+        model: sherpa_onnx.OfflineModelConfig(
+          whisper: sherpa_onnx.OfflineWhisperModelConfig(
+            encoder: p.join(dir, 'base.en-encoder.int8.onnx'),
+            decoder: p.join(dir, 'base.en-decoder.int8.onnx'),
+          ),
+          tokens: p.join(dir, 'base.en-tokens.txt'),
+          numThreads: 2,
+        ),
+      );
+    case 'transducer': // NeMo Parakeet TDT
+      return sherpa_onnx.OfflineRecognizerConfig(
+        model: sherpa_onnx.OfflineModelConfig(
+          transducer: sherpa_onnx.OfflineTransducerModelConfig(
+            encoder: p.join(dir, 'encoder.int8.onnx'),
+            decoder: p.join(dir, 'decoder.int8.onnx'),
+            joiner: p.join(dir, 'joiner.int8.onnx'),
+          ),
+          tokens: tokens ?? p.join(dir, 'tokens.txt'),
+          modelType: 'nemo_transducer',
+          numThreads: 2,
+        ),
+      );
+    case 'moonshine2': // Moonshine v2 — 輕量英文,自帶標點
+      return sherpa_onnx.OfflineRecognizerConfig(
+        model: sherpa_onnx.OfflineModelConfig(
+          moonshine: sherpa_onnx.OfflineMoonshineModelConfig(
+            encoder: p.join(dir, 'encoder_model.ort'),
+            mergedDecoder: p.join(dir, 'decoder_model_merged.ort'),
+          ),
+          tokens: tokens ?? p.join(dir, 'tokens.txt'),
+          numThreads: 2,
+        ),
+      );
+    case 'wenet-ctc': // WSYue-ASR u2pp conformer CTC(粵語專門,離線)
+      return sherpa_onnx.OfflineRecognizerConfig(
+        model: sherpa_onnx.OfflineModelConfig(
+          wenetCtc: sherpa_onnx.OfflineWenetCtcModelConfig(
+              model: p.join(dir, 'model.int8.onnx')),
+          tokens: tokens ?? p.join(dir, 'tokens.txt'),
+          numThreads: 2,
+        ),
+      );
+    default:
+      throw UnsupportedError('Unknown model kind: $kind');
+  }
+}
+
+/// Pass 2 (final): the chosen model when downloaded; 'bundled' (and missing
+/// downloads) fall to the recommended model for [language], then any
+/// downloaded same-language model. Null when nothing usable is on disk —
+/// first launch downloads before entering, so this is a safety net.
+/// [funasr] marks the Fun-ASR-Nano GGUF model — it runs on the llama.cpp
+/// FFI path (FunasrAsr) and its sherpa [config] is never built.
+/// [models] is injectable for tests.
+({sherpa_onnx.OfflineRecognizerConfig? config, bool selfPunctuating, bool funasr})?
+    resolveFinalConfig(String dir, String language, String modelId,
+        {List<DedicatedModel> models = dedicatedModels}) {
+  DedicatedModel? pick;
+  if (modelId != bundledId) {
+    for (final m in models) {
+      if (m.id == modelId && m.isDownloaded(dir)) {
+        pick = m;
+        break;
+      }
+    }
+  }
+  pick ??= modelFor(language, models: models);
+  if (pick == null || !pick.isDownloaded(dir)) {
+    pick = null;
+    for (final m in models) {
+      if (m.supports(language) && m.isDownloaded(dir)) {
+        pick = m;
+        break;
+      }
+    }
+  }
+  if (pick == null) return null;
+  if (pick.kind == 'funasr-llm') {
+    // [config] is a placeholder — never instantiated when [funasr].
+    return (config: null, selfPunctuating: true, funasr: true);
+  }
+  return (
+    config: pick.buildConfig(dir),
+    selfPunctuating: pick.selfPunctuating,
+    funasr: false
+  );
+}

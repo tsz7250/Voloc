@@ -56,18 +56,6 @@ void main() {
     expect(entries.single.content, 'x');
   });
 
-  test('rewriteLine replaces and deletes lines', () async {
-    mockPathProvider();
-    final store = TranscriptStore();
-
-    final path = await store.append(null, 'a\nb\nc');
-    store.rewriteLine(path, 1, 'B');
-    expect(await store.read(path), 'a\nB\nc');
-
-    store.rewriteLine(path, 0, null);
-    expect(await store.read(path), 'B\nc');
-  });
-
   test('saveLines rewrites the whole file, creating it when needed', () async {
     mockPathProvider();
     final store = TranscriptStore();

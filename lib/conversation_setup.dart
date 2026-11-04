@@ -51,14 +51,8 @@ class _ConversationSetupPageState extends State<ConversationSetupPage> {
     final asr = widget.asr;
     final l10n = AppLocalizations.of(context)!;
     final choice = asr.modelChoice[_language];
-    if (choice == null || choice == 'bundled') return null;
-    DedicatedModel? m;
-    for (final x in dedicatedModels) {
-      if (x.id == choice) {
-        m = x;
-        break;
-      }
-    }
+    if (choice == null || choice == bundledId) return null;
+    final m = modelById(choice);
     final dir = asr.modelsDir;
     if (m == null || (dir != null && m.isDownloaded(dir))) return null;
     final color = Theme.of(context).colorScheme.onSurfaceVariant;
@@ -68,7 +62,7 @@ class _ConversationSetupPageState extends State<ConversationSetupPage> {
         Icon(Icons.info_outline, size: 16, color: color),
         const SizedBox(width: 6),
         Expanded(
-          child: Text(l10n.modelHint(m.label),
+          child: Text(l10n.modelHint(modelLabel(m, l10n)),
               style: TextStyle(fontSize: 12, color: color)),
         ),
       ]),
@@ -81,7 +75,7 @@ class _ConversationSetupPageState extends State<ConversationSetupPage> {
       await widget.asr.setSessionScript(_script);
     }
     if (!mounted) return;
-    await Navigator.of(context).pushReplacement(MaterialPageRoute(
+    await Navigator.of(context).pushReplacement(MaterialPageRoute<void>(
       builder: (_) => TranscriptScreen(asr: widget.asr),
     ));
   }
@@ -112,27 +106,10 @@ class _ConversationSetupPageState extends State<ConversationSetupPage> {
                 ),
               ),
               sectionHeader(l10n.outputScript),
-              if (en)
-                ListTile(
-                  leading: const Icon(Icons.lock_outline),
-                  title: Text(l10n.scriptEnglishTitle),
-                  subtitle: Text(l10n.scriptEnglishSubtitle),
-                  enabled: false,
-                )
-              else
-                RadioGroup<String>(
-                  groupValue: _script,
-                  onChanged: (v) => setState(() => _script = v!),
-                  child: Column(
-                    children: [
-                      RadioListTile<String>(
-                          value: 'simplified', title: Text(l10n.scriptSimplified)),
-                      RadioListTile<String>(
-                          value: 'traditional',
-                          title: Text(l10n.scriptTraditional)),
-                    ],
-                  ),
-                ),
+              ScriptPicker(
+                value: en ? null : _script,
+                onChanged: en ? null : (v) => setState(() => _script = v!),
+              ),
               if (!en) _modelHint() ?? const SizedBox.shrink(),
             ],
           ),

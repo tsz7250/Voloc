@@ -53,7 +53,7 @@ class _HistoryPageState extends State<HistoryPage> {
       final prefs = await SharedPreferences.getInstance();
       if (!mounted || prefs.containsKey(OnboardingPage.donePref)) return;
       await Navigator.of(context).push(
-        MaterialPageRoute(builder: (_) => OnboardingPage(asr: widget.asr)),
+        MaterialPageRoute<void>(builder: (_) => OnboardingPage(asr: widget.asr)),
       );
       _reload();
     });
@@ -273,7 +273,7 @@ class _HistoryPageState extends State<HistoryPage> {
                   tooltip: l10n.settings,
                   onPressed: () {
                     Navigator.of(context).push(
-                      MaterialPageRoute(
+                      MaterialPageRoute<void>(
                           builder: (_) => SettingsPage(asr: widget.asr)),
                     );
                   },
@@ -332,7 +332,7 @@ class _HistoryPageState extends State<HistoryPage> {
           : FloatingActionButton.extended(
         onPressed: () async {
           await Navigator.of(context).push(
-            MaterialPageRoute(
+            MaterialPageRoute<void>(
                 builder: (_) => ConversationSetupPage(asr: widget.asr)),
           );
           _reload(); // a new conversation may have been recorded
@@ -511,7 +511,7 @@ class _HistoryPageState extends State<HistoryPage> {
                 ? () => _toggleSelected(e.path)
                 : () async {
                     // Open for editing + continued recording (same file).
-                    await Navigator.of(context).push(MaterialPageRoute(
+                    await Navigator.of(context).push(MaterialPageRoute<void>(
                       builder: (_) => TranscriptScreen(
                         asr: widget.asr,
                         initialPath: e.path,

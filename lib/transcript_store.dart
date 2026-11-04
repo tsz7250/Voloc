@@ -152,25 +152,6 @@ class TranscriptStore {
     _renameSidecar(metaPath(path), metaPath(target));
   }
 
-  /// Replace one line of a conversation file; [text] == null deletes it.
-  /// Synchronous so edits are atomic with respect to the async append queue.
-  void rewriteLine(String path, int index, String? text) {
-    final f = File(path);
-    if (!f.existsSync()) {
-      if (text != null) f.writeAsStringSync(text);
-      return;
-    }
-    final lines = f.readAsStringSync().split('\n');
-    if (index >= lines.length) {
-      if (text != null) lines.add(text);
-    } else if (text == null) {
-      lines.removeAt(index);
-    } else {
-      lines[index] = text;
-    }
-    f.writeAsStringSync(lines.join('\n'));
-  }
-
   /// Replace the whole conversation content with [lines]; creates the file
   /// when [path] is null. Returns the path used. Synchronous write like the
   /// other mutations.

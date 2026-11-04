@@ -10,6 +10,44 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get modelNameParaformerZh => 'Paraformer Chinese';
+
+  @override
+  String get modelNameFunasrNano => 'Fun-ASR-Nano';
+
+  @override
+  String get modelNameWenetYue => 'WSYue Conformer';
+
+  @override
+  String get modelNameParakeetV2 => 'Parakeet TDT v2';
+
+  @override
+  String get modelNameMoonshineV2En => 'Moonshine v2 English';
+
+  @override
+  String get modelNamePunct => 'Punctuation model';
+
+  @override
+  String get modelNameDraftZh => 'Draft zipformer 2025';
+
+  @override
+  String get modelNameDraftEn => 'Draft X-ASR';
+
+  @override
+  String get modelNameDraftYue => 'Draft Paraformer Cantonese';
+
+  @override
+  String get punctShort => 'punctuation';
+
+  @override
+  String get punctCardHint =>
+      'Adds punctuation to results automatically; not needed for models with built-in punctuation.';
+
+  @override
+  String get draftCardHint =>
+      'Shows a live preview while recording; the main model refines it afterward.';
+
+  @override
   String get appTitle => 'Voloc';
 
   @override
@@ -223,6 +261,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get startRecording => 'Start recording';
 
   @override
+  String get langZhShort => 'ZH';
+
+  @override
+  String get langYueShort => 'YUE';
+
+  @override
   String get langZh => 'Chinese (Mandarin)';
 
   @override
@@ -331,7 +375,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get punctHint =>
-      'The punctuation model is downloaded automatically for auto-punctuation.';
+      'The punctuation model adds punctuation automatically (not needed for models with built-in punctuation); draft models provide a live preview while recording.';
 
   @override
   String get getStarted => 'Get started';

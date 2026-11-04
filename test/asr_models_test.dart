@@ -7,7 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:voloc/asr_models.dart';
-import 'package:voloc/asr_service.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -230,6 +229,41 @@ void main() {
     expect(draftModelFor('zh')!.id, 'draft-zh-2025');
     expect(draftModelFor('en')!.id, 'draft-en-xasr');
     expect(draftModelFor('yue')!.id, 'draft-yue-para');
+  });
+
+  test('onboardingTargets: chosen models + drafts; punct only when needed',
+      () {
+    // All chosen models self-punctuate — no punct model, one draft per
+    // selected language.
+    var t = onboardingTargets({'zh', 'en'},
+        const {'zh': 'funasr-nano', 'en': 'moonshine-v2-en'},
+        models: models, drafts: [draftZh2025, draftEnXasr]);
+    expect(t.map((m) => m.id),
+        ['funasr-nano', 'moonshine-v2-en', 'draft-zh-2025', 'draft-en-xasr']);
+
+    // A model without its own punctuation pulls in the shared punct model.
+    t = onboardingTargets(const {'zh'}, const {'zh': 'paraformer-zh'},
+        models: models, drafts: [draftZh2025]);
+    expect(
+        t.map((m) => m.id), ['paraformer-zh', 'punct', 'draft-zh-2025']);
+
+    // Punct already on disk (modelsDir given) — not listed again.
+    touch('punct/model.onnx', punctFile.sizeBytes);
+    t = onboardingTargets(const {'zh'}, const {'zh': 'paraformer-zh'},
+        models: models, drafts: [draftZh2025], modelsDir: tmp.path);
+    expect(t.map((m) => m.id), ['paraformer-zh', 'draft-zh-2025']);
+  });
+
+  test('onboardingTargets: empty selection and real-registry shapes', () {
+    expect(onboardingTargets(const {}, const {}, models: models), isEmpty);
+    // Registry models without their own punctuation must not bundle the
+    // shared punct file (it is a separate download unit with its own card).
+    for (final m in dedicatedModels) {
+      if (!m.selfPunctuating) {
+        expect(m.files.where((f) => f.dir == 'punct'), isEmpty,
+            reason: '${m.id} must not bundle the punct file');
+      }
+    }
   });
 
   test('draftConfig: null until the upgrade is downloaded', () {

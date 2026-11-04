@@ -94,7 +94,7 @@ void main() {
       locale: const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant'),
       home: const Scaffold(body: Center(child: Text('home'))),
     ));
-    navKey.currentState!.push(MaterialPageRoute(
+    navKey.currentState!.push(MaterialPageRoute<void>(
       builder: (_) => TranscriptScreen(asr: AsrService()),
     ));
     await tester.pumpAndSettle();

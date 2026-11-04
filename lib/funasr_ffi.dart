@@ -40,6 +40,7 @@ class FunasrAsr {
   Pointer<Float> _pcm = nullptr;
   int _pcmCap = 0;
   Pointer<Uint8> _out = nullptr;
+  int _outCap = 0;
 
   FunasrAsr._(DynamicLibrary lib)
       : _create = lib.lookupFunction<_CreateC, _CreateD>('funasr_create'),
@@ -60,7 +61,7 @@ class FunasrAsr {
       malloc.free(llm);
       if (h == nullptr) return null;
       a._handle = h;
-      a._out = malloc<Uint8>(65536);
+      a._growOut(65536);
       return a;
     } catch (_) {
       return null;
@@ -77,13 +78,30 @@ class FunasrAsr {
       _pcm = malloc<Float>(_pcmCap);
     }
     _pcm.asTypedList(samples.length).setAll(0, samples);
-    final need = _transcribe(h, _pcm, samples.length, _out, 65536);
-    if (need <= 0) return '';
-    var len = 0;
-    while (len < 65535 && _out[len] != 0) {
-      len++;
+    // The native side reports the required output size in [need]; when the
+    // text does not fit, reallocate and ask again instead of truncating.
+    // The C source is not in this repo — this grow loop is the Dart-side
+    // guard; a native side that ignores the cap can still overrun, which
+    // only a libfunasr fix can address.
+    for (var attempt = 0; attempt < 4; attempt++) {
+      final need = _transcribe(h, _pcm, samples.length, _out, _outCap);
+      if (need <= 0) return '';
+      if (need < _outCap) {
+        var len = 0;
+        while (len < _outCap - 1 && _out[len] != 0) {
+          len++;
+        }
+        return utf8.decode(_out.asTypedList(len), allowMalformed: true);
+      }
+      _growOut(need + 1); // reported size ≥ buffer — grow and retry
     }
-    return utf8.decode(_out.asTypedList(len), allowMalformed: true);
+    return ''; // native keeps demanding more space — give up, don't loop
+  }
+
+  void _growOut(int cap) {
+    if (_out != nullptr) malloc.free(_out);
+    _out = malloc<Uint8>(cap);
+    _outCap = cap;
   }
 
   void close() {
@@ -94,5 +112,6 @@ class FunasrAsr {
     _pcmCap = 0;
     if (_out != nullptr) malloc.free(_out);
     _out = nullptr;
+    _outCap = 0;
   }
 }

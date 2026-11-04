@@ -155,6 +155,10 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       _store.append(_savePath, seg.text).then((path) {
         _savePath = path;
         _store.appendStart(path, seg.start);
+      }).catchError((Object _) {
+        // Write failed — un-mark the segment so it retries on the next
+        // engine update instead of being lost.
+        _saved.remove(seg.index);
       }).whenComplete(() {
         _pendingSaves--;
         if (mounted) setState(() {});
@@ -373,8 +377,9 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
 
   String _quickPickerLabel(AppLocalizations l10n) {
     if (_asr.language == 'en') return 'EN';
-    const short = {'zh': '中', 'yue': '粵'};
-    return '${short[_asr.language] ?? _asr.language}'
+    final short =
+        _asr.language == 'zh' ? l10n.langZhShort : l10n.langYueShort;
+    return '$short'
         '・${_asr.script == 'traditional' ? l10n.scriptShortTraditional : l10n.scriptShortSimplified}';
   }
 
@@ -484,7 +489,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
             tooltip: l10n.settings,
             onPressed: () {
               Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => SettingsPage(asr: _asr)),
+                MaterialPageRoute<void>(builder: (_) => SettingsPage(asr: _asr)),
               );
             },
           ),
@@ -695,25 +700,11 @@ class _QuickPickerSheetState extends State<_QuickPickerSheet> {
                         fontSize: 16, fontWeight: FontWeight.w600)),
               ),
               if (en)
-                ListTile(
-                  leading: const Icon(Icons.lock_outline),
-                  title: Text(l10n.scriptEnglishTitle),
-                  subtitle: Text(l10n.scriptEnglishSubtitle),
-                  enabled: false,
-                )
+                ScriptPicker(value: null)
               else
-                RadioGroup<String>(
-                  groupValue: _asr.script,
+                ScriptPicker(
+                  value: _asr.script,
                   onChanged: (v) => _asr.setSessionScript(v!),
-                  child: Column(
-                    children: [
-                      RadioListTile<String>(
-                          value: 'simplified', title: Text(l10n.scriptSimplified)),
-                      RadioListTile<String>(
-                          value: 'traditional',
-                          title: Text(l10n.scriptTraditional)),
-                    ],
-                  ),
                 ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),

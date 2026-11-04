@@ -10,6 +10,42 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get modelNameParaformerZh => 'Paraformer 中文';
+
+  @override
+  String get modelNameFunasrNano => 'Fun-ASR-Nano';
+
+  @override
+  String get modelNameWenetYue => 'WSYue Conformer';
+
+  @override
+  String get modelNameParakeetV2 => 'Parakeet TDT v2';
+
+  @override
+  String get modelNameMoonshineV2En => 'Moonshine v2 英文';
+
+  @override
+  String get modelNamePunct => '標點模型';
+
+  @override
+  String get modelNameDraftZh => '草稿 zipformer 2025';
+
+  @override
+  String get modelNameDraftEn => '草稿 X-ASR';
+
+  @override
+  String get modelNameDraftYue => '草稿 Paraformer 粵語';
+
+  @override
+  String get punctShort => '標點';
+
+  @override
+  String get punctCardHint => '自動為辨識結果加標點；自帶標點的模型不需要。';
+
+  @override
+  String get draftCardHint => '錄音時即時顯示預覽文字，稍後由主模型修正。';
+
+  @override
   String get appTitle => 'Voloc';
 
   @override
@@ -217,6 +253,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get startRecording => '開始錄音';
 
   @override
+  String get langZhShort => '中';
+
+  @override
+  String get langYueShort => '粵';
+
+  @override
   String get langZh => '中文（普通話）';
 
   @override
@@ -322,7 +364,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get punctHint => '標點模型會一併自動下載，用於自動加標點。';
+  String get punctHint => '標點模型用於自動加標點（自帶標點的模型不需要）；草稿模型提供錄音即時預覽。';
 
   @override
   String get getStarted => '開始使用';
@@ -356,6 +398,42 @@ class AppLocalizationsZh extends AppLocalizations {
 /// The translations for Chinese, using the Han script (`zh_Hans`).
 class AppLocalizationsZhHans extends AppLocalizationsZh {
   AppLocalizationsZhHans() : super('zh_Hans');
+
+  @override
+  String get modelNameParaformerZh => 'Paraformer 中文';
+
+  @override
+  String get modelNameFunasrNano => 'Fun-ASR-Nano';
+
+  @override
+  String get modelNameWenetYue => 'WSYue Conformer';
+
+  @override
+  String get modelNameParakeetV2 => 'Parakeet TDT v2';
+
+  @override
+  String get modelNameMoonshineV2En => 'Moonshine v2 英文';
+
+  @override
+  String get modelNamePunct => '标点模型';
+
+  @override
+  String get modelNameDraftZh => '草稿 zipformer 2025';
+
+  @override
+  String get modelNameDraftEn => '草稿 X-ASR';
+
+  @override
+  String get modelNameDraftYue => '草稿 Paraformer 粤语';
+
+  @override
+  String get punctShort => '标点';
+
+  @override
+  String get punctCardHint => '自动为辨识结果加标点；自带标点的模型不需要。';
+
+  @override
+  String get draftCardHint => '录音时即时显示预览文字，稍后由主模型修正。';
 
   @override
   String get appTitle => 'Voloc';
@@ -565,6 +643,12 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get startRecording => '开始录音';
 
   @override
+  String get langZhShort => '中';
+
+  @override
+  String get langYueShort => '粤';
+
+  @override
   String get langZh => '中文（普通话）';
 
   @override
@@ -670,7 +754,7 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   }
 
   @override
-  String get punctHint => '标点模型会一并自动下载，用于自动加标点。';
+  String get punctHint => '标点模型用于自动加标点（自带标点的模型不需要）；草稿模型提供录音即时预览。';
 
   @override
   String get getStarted => '开始使用';
@@ -704,6 +788,42 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
 /// The translations for Chinese, using the Han script (`zh_Hant`).
 class AppLocalizationsZhHant extends AppLocalizationsZh {
   AppLocalizationsZhHant() : super('zh_Hant');
+
+  @override
+  String get modelNameParaformerZh => 'Paraformer 中文';
+
+  @override
+  String get modelNameFunasrNano => 'Fun-ASR-Nano';
+
+  @override
+  String get modelNameWenetYue => 'WSYue Conformer';
+
+  @override
+  String get modelNameParakeetV2 => 'Parakeet TDT v2';
+
+  @override
+  String get modelNameMoonshineV2En => 'Moonshine v2 英文';
+
+  @override
+  String get modelNamePunct => '標點模型';
+
+  @override
+  String get modelNameDraftZh => '草稿 zipformer 2025';
+
+  @override
+  String get modelNameDraftEn => '草稿 X-ASR';
+
+  @override
+  String get modelNameDraftYue => '草稿 Paraformer 粵語';
+
+  @override
+  String get punctShort => '標點';
+
+  @override
+  String get punctCardHint => '自動為辨識結果加標點；自帶標點的模型不需要。';
+
+  @override
+  String get draftCardHint => '錄音時即時顯示預覽文字，稍後由主模型修正。';
 
   @override
   String get appTitle => 'Voloc';
@@ -913,6 +1033,12 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get startRecording => '開始錄音';
 
   @override
+  String get langZhShort => '中';
+
+  @override
+  String get langYueShort => '粵';
+
+  @override
   String get langZh => '中文（普通話）';
 
   @override
@@ -1018,7 +1144,7 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   }
 
   @override
-  String get punctHint => '標點模型會一併自動下載，用於自動加標點。';
+  String get punctHint => '標點模型用於自動加標點（自帶標點的模型不需要）；草稿模型提供錄音即時預覽。';
 
   @override
   String get getStarted => '開始使用';

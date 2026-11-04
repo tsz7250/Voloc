@@ -72,18 +72,27 @@ class AsrService extends ChangeNotifier {
   /// Per-language model choice: language -> model id; 'bundled' means
   /// "recommended" (a legacy stored value — new flows always store real ids).
   final Map<String, String> modelChoice = {
-    'zh': 'bundled',
-    'yue': 'bundled',
-    'en': 'bundled',
+    'zh': bundledId,
+    'yue': bundledId,
+    'en': bundledId,
   };
   /// Effective values for the current conversation.
   String language = 'zh';
   String script = 'simplified';
   String? modelsDir;
 
+  /// Central download watch — the data layer lives in model_downloader.dart
+  /// ([DownloadTracker]); this service stays the ChangeNotifier the UI
+  /// listens to.
+  late final DownloadTracker _tracker = DownloadTracker(
+    modelsDir: () => modelsDir,
+    onChanged: notifyListeners,
+    onModelCompleted: refreshFinal,
+  );
+
   /// Model download progress by model id (drives the home progress bar and
   /// the settings page rows).
-  final Map<String, DownloadProgress> downloads = {};
+  Map<String, DownloadProgress> get downloads => _tracker.downloads;
 
   static const _prefDefaultLanguage = 'asr.default.language';
   static const _prefModelChoice = 'asr.model.';
@@ -91,9 +100,8 @@ class AsrService extends ChangeNotifier {
   /// A draft pass exists for the session language only when its streaming
   /// upgrade is on disk — there is no bundled streaming model to fall back on.
   bool get _draftSupported {
-    const draftable = ['zh', 'en', 'yue'];
     final dir = modelsDir;
-    if (!draftable.contains(language) || dir == null) return false;
+    if (dir == null) return false;
     return draftModelFor(language)?.isDownloaded(dir) ?? false;
   }
 
@@ -139,6 +147,7 @@ class AsrService extends ChangeNotifier {
 
       final modelsDir = await prepareModels();
       this.modelsDir = modelsDir;
+      unawaited(_tracker.ensureStarted());
 
       _asrReceivePort = ReceivePort();
       _vadReceivePort = ReceivePort();
@@ -196,9 +205,16 @@ class AsrService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Effective pass-2 model id for [language] ('bundled' = recommended).
+  String _modelIdFor(String language) => modelChoice[language] ?? bundledId;
+
   Future<void> _ensurePunctDownloaded() async {
     final dir = modelsDir;
     if (dir == null || punctModel.isDownloaded(dir)) return;
+    // Only models without their own punctuation use the shared punct model —
+    // self-punctuating users never download it.
+    final choice = resolveFinalConfig(dir, language, _modelIdFor(language));
+    if (choice == null || choice.selfPunctuating) return;
     try {
       await downloadDedicated(punctModel);
     } catch (_) {
@@ -339,7 +355,7 @@ class AsrService extends ChangeNotifier {
   /// once.
   void refreshFinal() {
     _asrSendPort?.send(_RebuildFinal(
-        language: language, modelId: modelChoice[language] ?? 'bundled'));
+        language: language, modelId: _modelIdFor(language)));
   }
 
   /// Emit any open speech segment (call when recording stops).
@@ -371,7 +387,7 @@ class AsrService extends ChangeNotifier {
     language = value;
     notifyListeners();
     _asrSendPort?.send(_RebuildFinal(
-        language: language, modelId: modelChoice[language] ?? 'bundled'));
+        language: language, modelId: _modelIdFor(language)));
     _vadSendPort?.send(_SetDraftEnabled(_draftSupported, language: language));
     // The new language's draft upgrade may not be on disk yet — fetch it in
     // the background and hot-swap when done.
@@ -432,24 +448,31 @@ class AsrService extends ChangeNotifier {
 
   // ── Downloads ──
 
-  /// Download a model (language model or punctuation), reporting progress in
-  /// [downloads]. Callers own error display.
+  /// Download a model (language model or punctuation). Progress is reported
+  /// in [downloads] by the central watcher. Callers own error display.
   Future<void> downloadDedicated(DedicatedModel m) async {
     final dir = modelsDir;
     if (dir == null) throw Exception('模型目錄尚未就緒');
-    downloads[m.id] = DownloadProgress(
-      modelId: m.id,
-      fraction: 0,
-      downloadedBytes: 0,
-      totalBytes: m.totalBytes,
-      currentFile: '',
-    );
+    await _tracker.ensureStarted();
+    downloads[m.id] =
+        DownloadProgress.forModel(m, fraction: 0, currentFile: '');
     notifyListeners();
     try {
-      await downloadModel(m, dir, onProgress: (p) {
-        downloads[m.id] = p;
-        notifyListeners();
-      });
+      // Awaited downloads report progress through the per-call callbacks —
+      // the shared updates stream never sees those tasks.
+      await downloadModel(m, dir,
+          onProgress: (f, fraction) =>
+              _tracker.foldFileProgress(m, dir, f, fraction));
+      // Models without their own punctuation need the shared punct model —
+      // fetch it right after (best effort; the wizard lists it separately
+      // and the next launch retries).
+      if (!m.selfPunctuating &&
+          !punctModel.isDownloaded(dir) &&
+          !downloads.containsKey(punctModel.id)) {
+        try {
+          await downloadDedicated(punctModel);
+        } catch (_) {}
+      }
       downloads.remove(m.id);
       refreshFinal(); // the new model (or punct) takes effect at once
     } catch (e) {
@@ -472,6 +495,7 @@ class AsrService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _tracker.dispose();
     _vadIsolate?.kill(priority: Isolate.immediate);
     _asrIsolate?.kill(priority: Isolate.immediate);
     _vadReceivePort?.close();
@@ -582,65 +606,12 @@ double rms(Float32List samples) {
   return sqrt(sum / samples.length);
 }
 
-/// Maximum audio seconds sent to pass 2 in one decode. Longer VAD segments
-/// are split so phone decode latency stays bounded — sherpa's VAD lets
-/// segments grow unbounded (maxSpeechDuration only raises the threshold, it
-/// does not hard-cut; measured up to 194s on continuous speech).
-const int kMaxSegmentSeconds = 30;
-
 /// Force-cut: after [kMaxSegmentSeconds] of open speech, cut at the first
 /// quiet window (RMS below [kForceCutRms]) so the boundary lands on a
 /// natural pause instead of mid-word; [kMaxSegmentForceCutSeconds] is the
 /// no-pause fallback deadline.
 const double kForceCutRms = 0.01;
 const int kMaxSegmentForceCutSeconds = 35;
-
-/// Split [samples] longer than [maxSeconds] into pieces. Each cut lands at
-/// the end of the quietest [windowMs] window within [searchSeconds] before
-/// the deadline — silero's official strategy of cutting at the most recent
-/// breath pause. A tail shorter than 1s folds into the previous piece.
-/// Returns cut positions in samples; empty when no split is needed.
-List<int> splitLongSegment(
-  Float32List samples, {
-  int sampleRate = 16000,
-  int maxSeconds = kMaxSegmentSeconds,
-  int searchSeconds = 2,
-  int windowMs = 150,
-}) {
-  final maxLen = maxSeconds * sampleRate;
-  if (samples.length <= maxLen) return const [];
-
-  final searchLen = searchSeconds * sampleRate;
-  final winLen = windowMs * sampleRate ~/ 1000;
-  final cuts = <int>[];
-  var start = 0;
-  while (samples.length - start > maxLen) {
-    final deadline = start + maxLen;
-    final searchStart =
-        deadline - searchLen < start ? start : deadline - searchLen;
-    var bestCut = deadline; // fallback: hard cut
-    var bestRms = double.infinity;
-    for (var pos = searchStart; pos + winLen <= deadline; pos += winLen) {
-      var sum = 0.0;
-      for (var i = pos; i < pos + winLen; i++) {
-        final v = samples[i];
-        sum += v * v;
-      }
-      final rms = sum / winLen;
-      if (rms < bestRms) {
-        bestRms = rms;
-        bestCut = pos + winLen;
-      }
-    }
-    cuts.add(bestCut);
-    start = bestCut;
-  }
-  // A tail under 1s decodes to nothing useful — fold it into the last piece.
-  if (cuts.isNotEmpty && samples.length - cuts.last < sampleRate) {
-    cuts.removeLast();
-  }
-  return cuts;
-}
 
 // ── VAD isolate: Silero VAD + draft (streaming zipformer) ──
 
@@ -798,26 +769,47 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
 
 // ── ASR isolate: final pass ──
 
+/// Opened pass-2 engines for one model choice.
+typedef _FinalEngines = ({
+  FunasrAsr? funasr,
+  sherpa_onnx.OfflineRecognizer? recognizer,
+  sherpa_onnx.OfflinePunctuation? punct,
+});
+
+/// Build (not yet owned) pass-2 engines for [choice]. Fun-ASR-Nano runs on
+/// the llama.cpp FFI path; [choice.config] is a placeholder then and must
+/// not be instantiated. Nano is self-punctuating.
+_FinalEngines _buildFinal(
+    ({sherpa_onnx.OfflineRecognizerConfig? config, bool selfPunctuating, bool funasr})
+        choice,
+    String modelsDir) {
+  final funasr = choice.funasr ? FunasrAsr.tryOpen(modelsDir) : null;
+  return (
+    funasr: funasr,
+    recognizer: funasr != null
+        ? null
+        : sherpa_onnx.OfflineRecognizer(choice.config!),
+    punct: funasr != null || choice.selfPunctuating
+        ? null
+        : createPunctuation(modelsDir),
+  );
+}
+
 Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
   await sherpa_onnx.initBindingsAsync();
 
   // 'bundled' is a legacy stored value meaning "recommended model".
   final choice = resolveFinalConfig(
-      req.modelsDir, req.language, req.choices[req.language] ?? 'bundled');
+      req.modelsDir, req.language, req.choices[req.language] ?? bundledId);
   if (choice == null) {
     throw StateError(
         'no final ASR model downloaded for ${req.language} — onboarding '
         'download must complete before entering the app');
   }
-  // Fun-ASR-Nano runs on the llama.cpp FFI path; [choice.config] is a
-  // placeholder then and must not be instantiated. Nano is self-punctuating.
-  var funasr = choice.funasr ? FunasrAsr.tryOpen(req.modelsDir) : null;
-  var recognizer = funasr != null
-      ? null
-      : sherpa_onnx.OfflineRecognizer(choice.config!);
-  var punct = funasr != null || choice.selfPunctuating
-      ? null
-      : createPunctuation(req.modelsDir);
+  var eng = _buildFinal(choice, req.modelsDir);
+  var funasr = eng.funasr;
+  var recognizer = eng.recognizer;
+  var punct = eng.punct;
   final receivePort = ReceivePort();
   req.readyPort.send(receivePort.sendPort);
 
@@ -835,21 +827,13 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
               'no ASR model for ${message.language}, keeping the current one');
           return;
         }
-        final newFunasr = choice.funasr
-            ? FunasrAsr.tryOpen(req.modelsDir)
-            : null;
-        final newRecognizer = newFunasr != null
-            ? null
-            : sherpa_onnx.OfflineRecognizer(choice.config!);
-        final newPunct = newFunasr != null || choice.selfPunctuating
-            ? null
-            : createPunctuation(req.modelsDir);
+        final eng = _buildFinal(choice, req.modelsDir);
         recognizer?.free();
         punct?.free();
         funasr?.close();
-        recognizer = newRecognizer;
-        punct = newPunct;
-        funasr = newFunasr;
+        funasr = eng.funasr;
+        recognizer = eng.recognizer;
+        punct = eng.punct;
         debugPrint('ASR model switched: language=${message.language}');
       } catch (e, st) {
         debugPrint('Failed to switch ASR model: $e\n$st');

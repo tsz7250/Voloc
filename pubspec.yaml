@@ -45,6 +45,9 @@ dependencies:
   shared_preferences: ^2.3.0
   flutter_open_chinese_convert: ^1.0.0
   share_plus: ^13.3.1
+  # OS-level background downloads (WorkManager on Android, background
+  # URLSession on iOS) — model downloads survive app switch / kill.
+  background_downloader: ^9.5.4
 
 dev_dependencies:
   flutter_test:

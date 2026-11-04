@@ -100,6 +100,78 @@ abstract class AppLocalizations {
     Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant'),
   ];
 
+  /// No description provided for @modelNameParaformerZh.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'Paraformer 中文'**
+  String get modelNameParaformerZh;
+
+  /// No description provided for @modelNameFunasrNano.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'Fun-ASR-Nano'**
+  String get modelNameFunasrNano;
+
+  /// No description provided for @modelNameWenetYue.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'WSYue Conformer'**
+  String get modelNameWenetYue;
+
+  /// No description provided for @modelNameParakeetV2.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'Parakeet TDT v2'**
+  String get modelNameParakeetV2;
+
+  /// No description provided for @modelNameMoonshineV2En.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'Moonshine v2 英文'**
+  String get modelNameMoonshineV2En;
+
+  /// No description provided for @modelNamePunct.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'標點模型'**
+  String get modelNamePunct;
+
+  /// No description provided for @modelNameDraftZh.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'草稿 zipformer 2025'**
+  String get modelNameDraftZh;
+
+  /// No description provided for @modelNameDraftEn.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'草稿 X-ASR'**
+  String get modelNameDraftEn;
+
+  /// No description provided for @modelNameDraftYue.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'草稿 Paraformer 粵語'**
+  String get modelNameDraftYue;
+
+  /// No description provided for @punctShort.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'標點'**
+  String get punctShort;
+
+  /// No description provided for @punctCardHint.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'自動為辨識結果加標點；自帶標點的模型不需要。'**
+  String get punctCardHint;
+
+  /// No description provided for @draftCardHint.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'錄音時即時顯示預覽文字，稍後由主模型修正。'**
+  String get draftCardHint;
+
   /// No description provided for @appTitle.
   ///
   /// In zh_Hant, this message translates to:
@@ -466,6 +538,18 @@ abstract class AppLocalizations {
   /// **'開始錄音'**
   String get startRecording;
 
+  /// No description provided for @langZhShort.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'中'**
+  String get langZhShort;
+
+  /// No description provided for @langYueShort.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'粵'**
+  String get langYueShort;
+
   /// No description provided for @langZh.
   ///
   /// In zh_Hant, this message translates to:
@@ -655,7 +739,7 @@ abstract class AppLocalizations {
   /// No description provided for @punctHint.
   ///
   /// In zh_Hant, this message translates to:
-  /// **'標點模型會一併自動下載，用於自動加標點。'**
+  /// **'標點模型用於自動加標點（自帶標點的模型不需要）；草稿模型提供錄音即時預覽。'**
   String get punctHint;
 
   /// No description provided for @getStarted.

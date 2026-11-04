@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -30,7 +28,7 @@ class OnboardingPage extends StatefulWidget {
 class _OnboardingPageState extends State<OnboardingPage> {
   final Set<String> _langs = {};
   final Map<String, String> _choice = {
-    for (final v in languageValues) v: modelFor(v)?.id ?? 'bundled',
+    for (final v in languageValues) v: modelFor(v)?.id ?? bundledId,
   };
 
   /// Download step: the wizard body is replaced by per-model progress until
@@ -41,37 +39,21 @@ class _OnboardingPageState extends State<OnboardingPage> {
 
   AsrService get _asr => widget.asr;
 
-  DedicatedModel? _modelById(String id) {
-    for (final m in dedicatedModels) {
-      if (m.id == id) return m;
-    }
-    return null;
-  }
+  /// Everything the wizard will fetch for the current selection: chosen
+  /// models, the shared punctuation model when needed, per-language drafts.
+  List<DedicatedModel> get _pending =>
+      onboardingTargets(_langs, _choice, modelsDir: _asr.modelsDir);
 
-  int get _totalBytes {
-    var total = 0;
-    for (final lang in _langs) {
-      final id = _choice[lang];
-      if (id == null || id == 'bundled') continue;
-      total += _modelById(id)?.totalBytes ?? 0;
-    }
-    return total;
-  }
+  int get _totalBytes => _pending.fold(0, (a, m) => a + m.totalBytes);
 
   String _summaryText(AppLocalizations l10n) {
-    final parts = <String>[];
-    for (final lang in _langs) {
-      final id = _choice[lang];
-      if (id == null || id == 'bundled') continue;
-      final m = _modelById(id);
-      if (m != null) parts.add(m.label);
-    }
+    final parts = [for (final m in _pending) modelLabel(m, l10n)];
     return parts.isEmpty ? l10n.none : parts.join('、');
   }
 
   String _modelLabel(String lang, AppLocalizations l10n) {
-    final m = _modelById(_choice[lang] ?? 'bundled');
-    return m?.label ?? l10n.bundledModel;
+    final m = modelById(_choice[lang] ?? bundledId);
+    return m == null ? l10n.bundledModel : modelLabel(m, l10n);
   }
 
   /// The UI-language sheet: the value is applied after the sheet closes, so
@@ -101,12 +83,13 @@ class _OnboardingPageState extends State<OnboardingPage> {
       context: context,
       builder: (_) => _RadioSheet(
         title: l10n.langModelsSection(transcriptLanguageLabel(l10n, lang)),
-        current: _choice[lang] ?? 'bundled',
+        current: _choice[lang] ?? bundledId,
         options: [
           for (final m in dedicatedModels)
             if (m.supports(lang))
               _RadioSheetOption(
-                  m.id, '${m.label}（${modelSizeLabel(m.totalBytes)}）',
+                  m.id,
+                  '${modelLabel(m, l10n)}（${modelSizeLabelPlus(m, l10n)}）',
                   m.id == rec ? l10n.recommendedShort : null),
         ],
       ),
@@ -119,7 +102,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(OnboardingPage.donePref, '1');
     for (final lang in languageValues) {
-      await _asr.setModelChoice(lang, _choice[lang] ?? 'bundled');
+      await _asr.setModelChoice(lang, _choice[lang] ?? bundledId);
     }
     final langs = [
       for (final v in languageValues)
@@ -132,16 +115,10 @@ class _OnboardingPageState extends State<OnboardingPage> {
   /// models to fetch, enter the app right away (punctuation still downloads
   /// in the background).
   Future<void> _start() async {
-    _targets = [
-      for (final lang in languageValues)
-        if (_langs.contains(lang))
-          for (final m in dedicatedModels)
-            if (m.id == _choice[lang]) m,
-    ];
+    _targets = _pending;
     await _persistChoices();
     if (!mounted) return;
     if (_targets.isEmpty) {
-      _fetchPunctInBackground();
       Navigator.of(context).pop();
       return;
     }
@@ -151,20 +128,20 @@ class _OnboardingPageState extends State<OnboardingPage> {
     });
     await _runDownloads();
     if (!mounted) return;
-    if (_error == null) {
-      _fetchPunctInBackground();
-      Navigator.of(context).pop();
-    } else {
-      setState(() {}); // stay on the progress step with retry
-    }
+    _finishOrStay();
   }
 
   Future<void> _retry() async {
     setState(() => _error = null);
     await _runDownloads();
     if (!mounted) return;
+    _finishOrStay();
+  }
+
+  /// After downloads settle: enter the app on success, stay on the progress
+  /// step (with retry) on failure.
+  void _finishOrStay() {
     if (_error == null) {
-      _fetchPunctInBackground();
       Navigator.of(context).pop();
     } else {
       setState(() {});
@@ -183,19 +160,6 @@ class _OnboardingPageState extends State<OnboardingPage> {
         return;
       }
     }
-  }
-
-  /// Punctuation alone is fetched in the background — never blocks the
-  /// wizard; every dedicated model already carries it in its file list.
-  void _fetchPunctInBackground() {
-    unawaited(() async {
-      await _asr.ensureModelsDir();
-      final dir = _asr.modelsDir;
-      if (dir == null || punctModel.isDownloaded(dir)) return;
-      try {
-        await _asr.downloadDedicated(punctModel);
-      } catch (_) {}
-    }());
   }
 
   bool _downloaded(DedicatedModel m) =>
@@ -233,7 +197,16 @@ class _OnboardingPageState extends State<OnboardingPage> {
             children: [
               for (final m in _targets)
                 _ModelProgressCard(
-                    model: m, asr: _asr, downloaded: _downloaded(m)),
+                  model: m,
+                  asr: _asr,
+                  downloaded: _downloaded(m),
+                  label: modelLabel(m, l10n),
+                  hint: m == punctModel
+                      ? l10n.punctCardHint
+                      : draftModels.contains(m)
+                          ? l10n.draftCardHint
+                          : null,
+                ),
             ],
           ),
         ),
@@ -272,13 +245,6 @@ class _OnboardingPageState extends State<OnboardingPage> {
             ),
           ),
         ],
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
-          child: Text(l10n.punctHint,
-              style: TextStyle(
-                  fontSize: 12,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant)),
-        ),
       ];
 
   List<Widget> _pickingChildren(AppLocalizations l10n) => [
@@ -327,8 +293,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
                     final m = modelFor(value);
                     return m == null
                         ? null
-                        : Text(l10n.recommended(
-                            m.label, modelSizeLabel(m.totalBytes)));
+                        : Text(l10n.recommended(modelLabel(m, l10n),
+                            modelSizeLabelPlus(m, l10n)));
                   }(),
                   // secondary sits opposite the checkbox (trailing side) and
                   // opens the model sheet without toggling; shown only while
@@ -411,8 +377,18 @@ class _ModelProgressCard extends StatelessWidget {
   final DedicatedModel model;
   final AsrService asr;
   final bool downloaded;
-  const _ModelProgressCard(
-      {required this.model, required this.asr, required this.downloaded});
+
+  /// Localized display name plus an explanatory line for the accompanying
+  /// models (punctuation, drafts) the user did not pick themselves.
+  final String label;
+  final String? hint;
+  const _ModelProgressCard({
+    required this.model,
+    required this.asr,
+    required this.downloaded,
+    required this.label,
+    this.hint,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -442,7 +418,7 @@ class _ModelProgressCard extends StatelessWidget {
                 children: [
                   Row(children: [
                     Expanded(
-                      child: Text(model.label,
+                      child: Text(label,
                           style: const TextStyle(
                               fontSize: 16, fontWeight: FontWeight.w600)),
                     ),
@@ -453,6 +429,12 @@ class _ModelProgressCard extends StatelessWidget {
                               fontWeight: FontWeight.w500,
                               color: scheme.onSurfaceVariant)),
                   ]),
+                  if (hint != null) ...[
+                    const SizedBox(height: 2),
+                    Text(hint!,
+                        style: TextStyle(
+                            fontSize: 12, color: scheme.onSurfaceVariant)),
+                  ],
                   const SizedBox(height: 10),
                   RoundedProgress(
                     value: downloading

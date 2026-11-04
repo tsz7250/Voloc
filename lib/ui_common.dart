@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import 'app_settings.dart';
+import 'asr_models.dart';
 import 'l10n/app_localizations.dart';
 import 'transcript_store.dart';
 
@@ -37,6 +38,28 @@ String localeLabel(AppLocalizations l10n) => switch (kSettings.localeCode) {
       'en' => l10n.localeEn,
       _ => l10n.localeSystem,
     };
+
+/// Localized display name for a downloadable model — the registry labels in
+/// asr_core are plain Chinese (pure-Dart file), the UI layer translates.
+String modelLabel(DedicatedModel m, AppLocalizations l10n) => switch (m.id) {
+      'paraformer-zh' => l10n.modelNameParaformerZh,
+      'funasr-nano' => l10n.modelNameFunasrNano,
+      'wenet-yue' => l10n.modelNameWenetYue,
+      'parakeet-v2' => l10n.modelNameParakeetV2,
+      'moonshine-v2-en' => l10n.modelNameMoonshineV2En,
+      'punct' => l10n.modelNamePunct,
+      'draft-zh-2025' => l10n.modelNameDraftZh,
+      'draft-en-xasr' => l10n.modelNameDraftEn,
+      'draft-yue-para' => l10n.modelNameDraftYue,
+      _ => m.label,
+    };
+
+/// Size label for model pickers: self-punctuating models are all-in; the
+/// rest need the shared punctuation model on top (its own download unit).
+String modelSizeLabelPlus(DedicatedModel m, AppLocalizations l10n) =>
+    m.selfPunctuating
+        ? modelSizeLabel(m.totalBytes)
+        : '${modelSizeLabel(m.totalBytes)} + ${l10n.punctShort} ${modelSizeLabel(punctFile.sizeBytes)}';
 
 /// Confirmation dialog with a cancel and a confirm button. Destructive
 /// confirmations tint the confirm button with the scheme error color.
@@ -71,6 +94,41 @@ Future<bool> showConfirmDialog({
     ),
   );
   return ok == true;
+}
+
+/// Output-script picker shared by the setup page and the quick picker:
+/// a locked info row for English (models output directly), otherwise the
+/// simplified/traditional radio group. [value] == null renders the lock.
+class ScriptPicker extends StatelessWidget {
+  final String? value;
+  final ValueChanged<String?>? onChanged;
+  const ScriptPicker({super.key, required this.value, this.onChanged});
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    assert(value == null || onChanged != null);
+    if (value == null) {
+      return ListTile(
+        leading: const Icon(Icons.lock_outline),
+        title: Text(l10n.scriptEnglishTitle),
+        subtitle: Text(l10n.scriptEnglishSubtitle),
+        enabled: false,
+      );
+    }
+    return RadioGroup<String>(
+      groupValue: value,
+      onChanged: onChanged!,
+      child: Column(
+        children: [
+          RadioListTile<String>(
+              value: 'simplified', title: Text(l10n.scriptSimplified)),
+          RadioListTile<String>(
+              value: 'traditional', title: Text(l10n.scriptTraditional)),
+        ],
+      ),
+    );
+  }
 }
 
 /// App-wide rounded linear progress bar.

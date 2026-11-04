@@ -20,42 +20,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
-
-// 鏡像 lib/asr_service.dart splitLongSegment — dart run 無法 import flutter 套件。
-List<int> mirrorSplit(Float32List samples,
-    {int sampleRate = 16000, int maxSeconds = 30, int searchSeconds = 2, int windowMs = 150}) {
-  final maxLen = maxSeconds * sampleRate;
-  if (samples.length <= maxLen) return const [];
-  final searchLen = searchSeconds * sampleRate;
-  final winLen = windowMs * sampleRate ~/ 1000;
-  final cuts = <int>[];
-  var start = 0;
-  while (samples.length - start > maxLen) {
-    final deadline = start + maxLen;
-    final searchStart =
-        deadline - searchLen < start ? start : deadline - searchLen;
-    var bestCut = deadline;
-    var bestRms = double.infinity;
-    for (var pos = searchStart; pos + winLen <= deadline; pos += winLen) {
-      var sum = 0.0;
-      for (var i = pos; i < pos + winLen; i++) {
-        final v = samples[i];
-        sum += v * v;
-      }
-      final rms = sum / winLen;
-      if (rms < bestRms) {
-        bestRms = rms;
-        bestCut = pos + winLen;
-      }
-    }
-    cuts.add(bestCut);
-    start = bestCut;
-  }
-  if (cuts.isNotEmpty && samples.length - cuts.last < sampleRate) {
-    cuts.removeLast();
-  }
-  return cuts;
-}
+import 'package:voloc/asr_core.dart';
 
 Future<void> main(List<String> args) async {
   // Windows: System32 ships an old onnxruntime (1.17) that shadows ours.
@@ -120,15 +85,8 @@ Future<void> main(List<String> args) async {
 
   sherpa_onnx.OfflinePunctuation? punct;
   if (punctPath != null) {
-    punct = sherpa_onnx.OfflinePunctuation(
-      config: sherpa_onnx.OfflinePunctuationConfig(
-        model: sherpa_onnx.OfflinePunctuationModelConfig(
-          ctTransformer: punctPath,
-          numThreads: 1, // 鏡像 asr_models.dart createPunctuation
-          debug: false,
-        ),
-      ),
-    );
+    punct = punctuationAt(punctPath);
+    if (punct == null) stderr.writeln('警告: 找不到標點模型 $punctPath');
   }
 
   String addPunct(String t) {
@@ -165,18 +123,7 @@ Future<void> main(List<String> args) async {
       // shortcut: 線性內插無低通，48k→16k 有輕微混疊；正式用途請用 ffmpeg 轉檔
     }
     final vad = sherpa_onnx.VoiceActivityDetector(
-      config: sherpa_onnx.VadModelConfig(
-        sileroVad: sherpa_onnx.SileroVadModelConfig(
-          model: p.join('assets/models', 'silero_vad.onnx'),
-          threshold: 0.1,
-          minSilenceDuration: 0.5,
-          minSpeechDuration: 0.25,
-          maxSpeechDuration: 5.0,
-        ),
-        sampleRate: 16000,
-        numThreads: 1,
-        debug: false,
-      ),
+      config: vadConfig('assets/models'),
       bufferSizeInSeconds: 120,
     );
     final parts = StringBuffer();
@@ -184,8 +131,7 @@ Future<void> main(List<String> args) async {
       while (!vad.isEmpty()) {
         final seg = vad.front();
         vad.pop();
-        // 鏡像 app 端 splitLongSegment（dart run 無法 import flutter 套件）。
-        final cuts = mirrorSplit(seg.samples);
+        final cuts = splitLongSegment(seg.samples);
         final bounds = cuts.isEmpty
             ? [seg.samples.length]
             : [...cuts, seg.samples.length];
@@ -270,15 +216,6 @@ sherpa_onnx.OfflineRecognizerConfig _senseVoiceConfig(
 sherpa_onnx.OfflineRecognizerConfig _dedicatedConfig(
     String dir, String kind, String tokensPath) {
   switch (kind) {
-    case 'paraformer':
-      return sherpa_onnx.OfflineRecognizerConfig(
-        model: sherpa_onnx.OfflineModelConfig(
-          paraformer: sherpa_onnx.OfflineParaformerModelConfig(
-              model: p.join(dir, 'model.int8.onnx')),
-          tokens: tokensPath,
-          numThreads: 2,
-        ),
-      );
     case 'fireRedAsr':
       return sherpa_onnx.OfflineRecognizerConfig(
         model: sherpa_onnx.OfflineModelConfig(
@@ -287,17 +224,6 @@ sherpa_onnx.OfflineRecognizerConfig _dedicatedConfig(
             decoder: p.join(dir, 'decoder.int8.onnx'),
           ),
           tokens: tokensPath,
-          numThreads: 2,
-        ),
-      );
-    case 'whisper':
-      return sherpa_onnx.OfflineRecognizerConfig(
-        model: sherpa_onnx.OfflineModelConfig(
-          whisper: sherpa_onnx.OfflineWhisperModelConfig(
-            encoder: p.join(dir, 'base.en-encoder.int8.onnx'),
-            decoder: p.join(dir, 'base.en-decoder.int8.onnx'),
-          ),
-          tokens: p.join(dir, 'base.en-tokens.txt'),
           numThreads: 2,
         ),
       );
@@ -313,42 +239,13 @@ sherpa_onnx.OfflineRecognizerConfig _dedicatedConfig(
           numThreads: 2,
         ),
       );
-    case 'wenet-ctc': // WSYue u2pp conformer CTC — 組態鏡像 asr_models.dart
-      return sherpa_onnx.OfflineRecognizerConfig(
-        model: sherpa_onnx.OfflineModelConfig(
-          wenetCtc:
-              sherpa_onnx.OfflineWenetCtcModelConfig(
-                  model: p.join(dir, 'model.int8.onnx')),
-          tokens: tokensPath,
-          numThreads: 2,
-        ),
-      );
-    case 'moonshine2': // Moonshine v2 — 組態鏡像 asr_models.dart（自帶標點）
-      return sherpa_onnx.OfflineRecognizerConfig(
-        model: sherpa_onnx.OfflineModelConfig(
-          moonshine: sherpa_onnx.OfflineMoonshineModelConfig(
-            encoder: p.join(dir, 'encoder_model.ort'),
-            mergedDecoder: p.join(dir, 'decoder_model_merged.ort'),
-          ),
-          tokens: tokensPath,
-          numThreads: 2,
-        ),
-      );
-    case 'transducer':
-      return sherpa_onnx.OfflineRecognizerConfig(
-        model: sherpa_onnx.OfflineModelConfig(
-          transducer: sherpa_onnx.OfflineTransducerModelConfig(
-            encoder: p.join(dir, 'encoder.int8.onnx'),
-            decoder: p.join(dir, 'decoder.int8.onnx'),
-            joiner: p.join(dir, 'joiner.int8.onnx'),
-          ),
-          tokens: tokensPath,
-          modelType: 'nemo_transducer',
-          numThreads: 2,
-        ),
-      );
     default:
-      stderr.writeln('未知 kind: $kind');
-      exit(2);
+      // 其餘 kind 與 app 共用組態（asr_core.dart）。
+      try {
+        return offlineConfigFor(kind, dir, tokens: tokensPath);
+      } on UnsupportedError {
+        stderr.writeln('未知 kind: $kind');
+        exit(2);
+      }
   }
 }

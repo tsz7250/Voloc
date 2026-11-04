@@ -48,18 +48,16 @@ class _SettingsPageState extends State<SettingsPage> {
       Card(margin: EdgeInsets.zero, child: Column(children: children));
 
   void _open(WidgetBuilder builder) {
-    Navigator.of(context).push(MaterialPageRoute(builder: builder));
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: builder));
   }
 
   /// The model the user picked for [language]; the legacy 'bundled' value
   /// shows the recommended model's label.
   String _modelLabel(String language, AppLocalizations l10n) {
-    final id = _asr.modelChoice[language] ?? 'bundled';
-    final effective = id == 'bundled' ? modelFor(language)?.id : id;
-    for (final m in dedicatedModels) {
-      if (m.id == effective) return m.label;
-    }
-    return l10n.bundledModel;
+    final id = _asr.modelChoice[language] ?? bundledId;
+    final effective = id == bundledId ? modelFor(language)?.id : id;
+    final m = modelById(effective ?? '');
+    return m == null ? l10n.bundledModel : modelLabel(m, l10n);
   }
 
   @override
@@ -272,7 +270,7 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> {
     final l10n = AppLocalizations.of(context)!;
     final ok = await showConfirmDialog(
       context: context,
-      title: l10n.deleteModelTitle(m.label),
+      title: l10n.deleteModelTitle(modelLabel(m, l10n)),
       body: l10n.deleteModelBody(modelSizeLabel(m.totalBytes)),
       confirmLabel: l10n.delete,
       cancelLabel: l10n.cancel,
@@ -311,7 +309,7 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> {
                     style: const TextStyle(fontSize: 12)),
               ),
               RadioGroup<String>(
-                groupValue: _asr.modelChoice[widget.language] ?? 'bundled',
+                groupValue: _asr.modelChoice[widget.language] ?? bundledId,
                 onChanged: (v) => _asr.setModelChoice(widget.language, v!),
                 child: Column(
                   children: [
@@ -320,7 +318,7 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> {
                         RadioListTile<String>(
                           value: m.id,
                           title: Text(
-                              '${m.label}（${modelSizeLabel(m.totalBytes)}）'),
+                              '${modelLabel(m, l10n)}（${modelSizeLabelPlus(m, l10n)}）'),
                           subtitle: Text(_stateText(m, l10n)),
                           secondary: _trailing(m, l10n),
                         ),
