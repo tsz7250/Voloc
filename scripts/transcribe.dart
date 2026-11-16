@@ -6,7 +6,6 @@
 //                                        [--model <dir> --kind sensevoice|paraformer|fireRedAsr|whisper|transducer|wenet-ctc|moonshine2]
 //                                        [--tokens <path>]
 //                                        [--punct <model.onnx>]
-//                                        [--denoise <gtcrn.onnx>]
 //                                        [--dpdfnet <models-directory>] (pass 2 only, 12 dB)
 //                                        [--out <path>]
 //
@@ -40,7 +39,6 @@ Future<void> main(List<String> args) async {
   var useVad = false;
   String? tokens;
   String? punctPath;
-  String? denoisePath;
   String? dpdfnetDir;
   String? outPath;
 
@@ -58,8 +56,6 @@ Future<void> main(List<String> args) async {
         tokens = args[++i];
       case '--punct':
         punctPath = args[++i];
-      case '--denoise':
-        denoisePath = args[++i];
       case '--dpdfnet':
         dpdfnetDir = args[++i];
       case '--out':
@@ -72,10 +68,6 @@ Future<void> main(List<String> args) async {
     stderr.writeln('usage: dart run scripts/transcribe.dart <wav> [options]');
     exit(2);
   }
-  if (dpdfnetDir != null && denoisePath != null) {
-    throw ArgumentError('Do not stack denoisers');
-  }
-
   final wave = sherpa_onnx.readWave(wavPath);
   final duration = wave.samples.length / wave.sampleRate;
   if (wave.sampleRate != 16000 || wave.samples.isEmpty) {
@@ -88,43 +80,9 @@ Future<void> main(List<String> args) async {
   stderr.writeln(
       '音檔: $wavPath  ${duration.toStringAsFixed(1)}s  ${wave.sampleRate}Hz');
 
-  var inputSamples = wave.samples;
-  var inputRate = wave.sampleRate;
+  final inputSamples = wave.samples;
+  final inputRate = wave.sampleRate;
   var denoiseSecs = 0.0;
-  if (denoisePath != null) {
-    final denoiseWatch = Stopwatch()..start();
-    final denoiser = sherpa_onnx.OnlineSpeechDenoiser(
-      sherpa_onnx.OnlineSpeechDenoiserConfig(
-        model: sherpa_onnx.OfflineSpeechDenoiserModelConfig(
-          gtcrn: sherpa_onnx.OfflineSpeechDenoiserGtcrnModelConfig(
-              model: denoisePath),
-          numThreads: 1,
-          debug: false,
-          provider: 'cpu',
-        ),
-      ),
-    );
-    final output = <double>[];
-    final frame = denoiser.frameShiftInSamples;
-    for (var off = 0; off < inputSamples.length; off += frame) {
-      final end = off + frame < inputSamples.length
-          ? off + frame
-          : inputSamples.length;
-      output.addAll(denoiser
-          .run(
-            samples: Float32List.sublistView(inputSamples, off, end),
-            sampleRate: inputRate,
-          )
-          .samples);
-    }
-    output.addAll(denoiser.flush().samples);
-    inputRate = denoiser.sampleRate;
-    denoiser.free();
-    inputSamples = Float32List.fromList(output);
-    denoiseSecs = denoiseWatch.elapsedMilliseconds / 1000;
-    stderr.writeln('降噪: ${denoiseSecs.toStringAsFixed(2)}s '
-        '輸出=${inputSamples.length / inputRate}s');
-  }
 
   final cfg = modelDir == null
       ? _senseVoiceConfig('assets/models', lang)
@@ -269,8 +227,7 @@ Future<void> main(List<String> args) async {
   punct?.free();
   finalDenoiser?.free();
 
-  final totalSecs = sw.elapsedMicroseconds / 1e6 +
-      (denoisePath != null ? denoiseSecs : 0);
+  final totalSecs = sw.elapsedMicroseconds / 1e6 + denoiseSecs;
   final rtf = duration == 0 ? 0.0 : totalSecs / duration;
   print('── 轉錄結果 ──');
   print(text);

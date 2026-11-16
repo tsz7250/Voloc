@@ -4,8 +4,7 @@
 param(
   [ValidateSet('android', 'ios')][string]$Platform = 'android',
   [string]$CaptureRoot = '',
-  [string]$ReferenceRoot = '',
-  [switch]$IncludeGtcrn
+  [string]$ReferenceRoot = ''
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -32,7 +31,6 @@ try {
     foreach ($scene in @('clean', 'fan', 'tv')) {
       foreach ($repeat in 1..3) {
         $modes = @('raw', 'system', 'dpdfnet')
-        if ($IncludeGtcrn) { $modes += 'gtcrn' }
         foreach ($mode in $modes) {
           $source = if ($mode -eq 'system') { 'system' } else { 'raw' }
           $wav = Join-Path $CaptureRoot "$Platform/$lang/$scene/$source-$repeat.wav"
@@ -50,7 +48,6 @@ try {
             }
             $extra = @()
             if ($mode -eq 'dpdfnet') { $extra = @('--dpdfnet', $models) }
-            if ($mode -eq 'gtcrn') { $extra = @('--denoise', "$models/gtcrn_simple.onnx") }
             $modelArgs = $modelsByLanguage[$lang]
             & dart run scripts/transcribe.dart $wav @modelArgs @extra --vad --out $hyp *> $log
             if ($LASTEXITCODE -ne 0) {
