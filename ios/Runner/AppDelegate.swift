@@ -4,6 +4,7 @@ import UIKit
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private let audioEncoder = AacAdtsEncoder()
+  private let voiceRecorder = VoiceProcessingRecorder()
 
   override func application(
     _ application: UIApplication,
@@ -45,5 +46,8 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VolocVoiceCapture") {
+      voiceRecorder.register(messenger: registrar.messenger())
+    }
   }
 }

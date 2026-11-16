@@ -1,0 +1,39 @@
+降噪評測操作
+
+1. 將 zh.txt、yue.txt、en.txt 各錄成一份清晰的固定播放來源。
+   以約六十秒為目標；依實際發音校對稿件。不要把辨識輸出當正確稿。
+2. 固定手機、播放喇叭、噪音喇叭的位置和音量。
+   保留裝置型號、OS、App 建置模式、ASR 模型、距離與音量紀錄。
+   raw 與 system 順序交替，所有錄製都用同一播放來源。
+3. 每種語言測 clean、fan（風扇／冷氣）、tv（固定音樂／電視片段）。
+   fan、tv 各使用一級中等強度；背景人聲不加入正確稿。
+   每種場景用 off、system 各錄三次。每平台共五十四份錄音。
+4. 使用保存的 PCM，不使用 AAC 作正式評測來源。
+   Android debug：從 com.tsz7250.voloc 的 app_flutter/transcripts 取得 .pcm。
+   可用 adb shell run-as com.tsz7250.voloc ls app_flutter/transcripts 查檔名，
+   再用二進位安全方式擷取：
+   cmd /c "adb exec-out run-as com.tsz7250.voloc cat app_flutter/transcripts/NAME.pcm > raw.pcm"
+   iOS：用 Xcode Devices and Simulators 下載 App container，取 Documents/transcripts/*.pcm。
+   PCM 是 little-endian、16-bit、16 kHz、mono。只轉封裝，不做正規化：
+   ffmpeg -f s16le -ar 16000 -ac 1 -i raw.pcm -c:a pcm_s16le raw-1.wav
+5. 放置檔案：
+   test_audio/noise/android/zh/clean/raw-1.wav
+   test_audio/noise/android/zh/clean/system-1.wav
+   同樣建立 zh/yue/en、clean/fan/tv、1/2/3；iOS 改用 ios 目錄。
+   每個 raw 檔會同時供 raw 和 DPDFNet 評分，不需為離線 DPDFNet 重錄。
+6. 執行：
+   pwsh -File scripts/eval_noise.ps1 -Platform android
+   pwsh -File scripts/eval_noise.ps1 -Platform ios
+   若實際稿件不同，使用 -ReferenceRoot 指定含 zh.txt、yue.txt、en.txt 的目錄。
+   結果在該平台 hyp/results.json、results.tsv；逐次效能在 *.log。
+   桌面預設模型：普通話 Paraformer、粵語 WeNet、英文 Moonshine v2。
+   App 實機須選相同模型才可比較。混說只作觀察，不列入正式門檻。
+7. 實機效能另測：用 dpdfnet 建置，播放相同來源，收集 FINAL_PERF 行。
+   至少涵蓋短句、長連續語音、停止錄音尾段。
+   lowest-end Android 和 iPhone 的各段 rtf 必須小於 1；denoise 必須不超過 1 秒。
+   fallback=true 的結果不得當作 DPDFNet 通過。
+   桌面 RTF 不能替代實機證據；缺任何語料都不可判定通過。
+8. 通過門檻：各語言 fan CER/WER 相對改善至少 5%；clean、tv 不得退化。
+   各語言／場景的 insertion rate、deletion rate 均不得增加。
+   一律以三次中位數比較。raw 若零錯誤，無法證明 5% 改善，須增加語料。
+   全部失敗就維持 off；未取得實機證據前不移除仍待評測的候選。

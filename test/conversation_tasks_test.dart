@@ -1,0 +1,200 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:voloc/asr_service.dart';
+import 'package:voloc/asr_models.dart';
+import 'package:voloc/conversation_tasks.dart';
+import 'package:voloc/transcript_store.dart';
+
+import 'fake_asr.dart';
+import 'path_provider_mock.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late AsrService settings;
+  late ConversationTasks tasks;
+  late List<FakeAsr> engines;
+
+  setUp(() {
+    mockPathProvider();
+    SharedPreferences.setMockInitialValues({});
+    settings = AsrService();
+    engines = [];
+    tasks = ConversationTasks(settings, createEngine: () {
+      final engine = FakeAsr();
+      engines.add(engine);
+      return engine;
+    });
+    addTearDown(() {
+      tasks.dispose();
+      settings.dispose();
+    });
+  });
+
+  test('leaving a page preserves trailing results, PCM, and partial VAD window',
+      () async {
+    final task = tasks.open();
+    await task.start();
+    final path = task.path!;
+    task.acceptPcm(Uint8List(1026));
+    task.stop();
+    task.detach();
+    expect(tasks.isBusy(path), isTrue);
+    await waitFor(() => engines.single.flushes == 1);
+    expect(engines.single.samplesFed, 1024);
+    engines.single.emit('最後一句', start: 0.01);
+    engines.single.finish.complete();
+    await waitFor(() => !task.busy);
+    expect(File(path).readAsStringSync(), '最後一句');
+    expect(File(TranscriptStore.pcmPath(path)).lengthSync(), 1026);
+    expect(File(TranscriptStore.audioPath(path)).existsSync(), isFalse);
+    final meta = TranscriptStore().readMeta(path);
+    expect(meta.audioSeconds, closeTo(513 / 16000, 0.000001));
+    expect(meta.starts, [0.01]);
+    await waitFor(() => tasks.taskFor(path) == null);
+  });
+
+  test('two conversations run independently and the third waits for a slot',
+      () async {
+    final conversations = <ConversationTask>[];
+    for (var i = 0; i < 3; i++) {
+      settings.language = i == 1 ? 'en' : 'zh';
+      settings.script = i == 0 ? 'traditional' : 'simplified';
+      final task = tasks.open();
+      conversations.add(task);
+      await task.start();
+      task.acceptPcm(Uint8List(1024));
+      task.stop();
+    }
+    await waitFor(() => engines[0].flushes == 1 && engines[1].flushes == 1);
+    expect(engines[2].initializations, 0);
+    expect(conversations[2].status, ConversationStatus.queued);
+    expect(engines[0].script, 'traditional');
+    expect(engines[1].language, 'en');
+    engines[1].emit('second');
+    engines[1].finish.complete();
+    await waitFor(() => engines[2].flushes == 1);
+    engines[2].emit('third');
+    engines[2].finish.complete();
+    engines[0].emit('first');
+    engines[0].finish.complete();
+    await waitFor(() => conversations.every((task) => !task.busy));
+    expect(
+        [for (final task in conversations) File(task.path!).readAsStringSync()],
+        ['first', 'second', 'third']);
+  });
+
+  test('reopening processing conversation reuses state and prevents edits',
+      () async {
+    final task = tasks.open();
+    await task.start();
+    task.acceptPcm(Uint8List(1024));
+    task.stop();
+    final reopened = tasks.open(path: task.path);
+    expect(identical(task, reopened), isTrue);
+    await reopened.commitDocument(['must not overwrite']);
+    expect(File(task.path!).readAsStringSync(), isEmpty);
+    await expectLater(task.start(), throwsStateError);
+    await waitFor(() => engines.single.flushes == 1);
+    engines.single.finish.complete();
+    await waitFor(() => !task.busy);
+  });
+
+  test(
+      'resuming preserves old text, audio duration, and timestamps without replaying old PCM',
+      () async {
+    final store = TranscriptStore();
+    final path = await store.saveLines(null, ['舊文字']);
+    store.writeMeta(path, audioSeconds: 12, starts: [2]);
+    File(TranscriptStore.audioPath(path)).writeAsBytesSync([1, 2]);
+    File(TranscriptStore.pcmPath(path)).writeAsBytesSync(List.filled(2048, 0));
+    final task = tasks.open(path: path);
+    await task.start();
+    task.acceptPcm(Uint8List(1024));
+    task.stop();
+    await waitFor(() => engines.single.flushes == 1);
+    expect(engines.single.samplesFed, 12 * 16000 + 512);
+    engines.single.emit('新文字', start: 12);
+    engines.single.finish.complete();
+    await waitFor(() => !task.busy);
+    expect(store.readSync(path), '舊文字\n新文字');
+    expect(store.readMeta(path).starts, [2.0, 12.0]);
+    expect(store.readMeta(path).audioSeconds, closeTo(12.032, 0.000001));
+    expect(File(TranscriptStore.pcmPath(path)).lengthSync(), 3072);
+    expect(File(TranscriptStore.audioPath(path)).readAsBytesSync(), [1, 2]);
+  });
+
+  test('recognition and write failures retain audio and end processing state',
+      () async {
+    final task = tasks.open();
+    await task.start();
+    task.acceptPcm(Uint8List(1024));
+    task.stop();
+    await waitFor(() => engines.single.flushes == 1);
+    engines.single.finish.completeError(StateError('recognition failed'));
+    await waitFor(() => task.status == ConversationStatus.failed && !task.busy);
+    expect(task.busy, isFalse);
+    expect(File(TranscriptStore.pcmPath(task.path!)).lengthSync(), 1024);
+
+    final second = tasks.open();
+    await second.start();
+    second.acceptPcm(Uint8List(1024));
+    second.stop();
+    await waitFor(() => engines[1].flushes == 1);
+    File(second.path!).deleteSync();
+    Directory(second.path!).createSync();
+    engines[1].emit('cannot save');
+    engines[1].finish.complete();
+    await waitFor(
+        () => second.status == ConversationStatus.failed && !second.busy);
+    expect(second.busy, isFalse);
+    expect(File(TranscriptStore.pcmPath(second.path!)).lengthSync(), 1024);
+  });
+
+  test('only the contiguous completed prefix is saved in transcript order',
+      () async {
+    final task = tasks.open();
+    await task.start();
+    task.stop();
+    await waitFor(() => engines.single.flushes == 1);
+    final first = FinalSegment(0, raw: 'first')..start = 1;
+    engines.single.finals.add(first);
+    engines.single.emit('second', index: 1, start: 2);
+    await Future<void>.delayed(Duration.zero);
+    expect(File(task.path!).readAsStringSync(), isEmpty);
+    first.converted = true;
+    engines.single.changed();
+    engines.single.finish.complete();
+    await waitFor(() => !task.busy);
+    expect(File(task.path!).readAsStringSync(), 'first\nsecond');
+    expect(TranscriptStore().readMeta(task.path!).starts, [1.0, 2.0]);
+  });
+
+  test('conversion failure falls back to raw text and marks it savable',
+      () async {
+    final engine = AsrService();
+    addTearDown(engine.dispose);
+    final segment = FinalSegment(0, raw: '简体');
+    engine.finals.add(segment);
+    await engine.setSessionScript('traditional');
+    expect(segment.converted, isTrue);
+    expect(segment.text, isNotEmpty);
+  });
+
+  test('model deletion is guarded for queued or running language fallbacks',
+      () async {
+    final task = tasks.open();
+    await task.start();
+    task.stop();
+    expect(tasks.isModelInUse('paraformer-zh'), isTrue);
+    await expectLater(settings.deleteDedicated(modelById('paraformer-zh')!),
+        throwsStateError);
+    await waitFor(() => engines.single.flushes == 1);
+    engines.single.finish.complete();
+    await waitFor(() => !task.busy);
+    expect(tasks.isModelInUse('paraformer-zh'), isFalse);
+  });
+}

@@ -9,6 +9,53 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 
+/// Default denoising. DPDFNet (12 dB cap, pass-2 segments only) measured
+/// zh/en CER gains and no regression across zh/yue/en; `off` and `system`
+/// remain as escape hatches (`--dart-define=VOLOC_DENOISE=off`).
+const String kDenoiseMode =
+    String.fromEnvironment('VOLOC_DENOISE', defaultValue: 'dpdfnet');
+
+const String kDpdfnetModelFile = 'dpdfnet_baseline.onnx';
+
+sherpa_onnx.OfflineSpeechDenoiserConfig dpdfnetConfig(String modelsDir) =>
+    sherpa_onnx.OfflineSpeechDenoiserConfig(
+      model: sherpa_onnx.OfflineSpeechDenoiserModelConfig(
+        dpdfnet: sherpa_onnx.OfflineSpeechDenoiserDpdfNetModelConfig(
+          model: p.join(modelsDir, kDpdfnetModelFile),
+          attenuationLimitDb: 12,
+        ),
+        numThreads: 1,
+        debug: false,
+        provider: 'cpu',
+      ),
+    );
+
+/// Reject invalid native output rather than losing a segment or its timing.
+Float32List enhanceFinalSegment(Float32List samples, int sampleRate,
+    sherpa_onnx.DenoisedAudio Function(Float32List) run, void Function(Object) onError) {
+  try {
+    if (sampleRate != 16000 || samples.isEmpty) {
+      throw ArgumentError('DPDFNet baseline requires nonempty 16 kHz samples');
+    }
+    // Baseline: 160-sample hop, native shift of two 320-sample windows.
+    // Flush the model delay before trimming; never replace real tail speech with zeros.
+    final padded = Float32List(((samples.length + 159) ~/ 160) * 160 + 640)
+      ..setAll(0, samples);
+    final output = run(padded);
+    if (output.sampleRate != sampleRate ||
+        output.samples.length < samples.length ||
+        output.samples.length > padded.length ||
+        output.samples.any((sample) => !sample.isFinite)) {
+      throw StateError('Invalid denoised rate, length, or samples');
+    }
+    return output.samples.length == samples.length ? output.samples :
+        Float32List.sublistView(output.samples, 0, samples.length);
+  } catch (e) {
+    onError(e);
+    return samples;
+  }
+}
+
 // ── Long-segment splitting ──
 
 /// Maximum audio seconds sent to pass 2 in one decode. Longer VAD segments

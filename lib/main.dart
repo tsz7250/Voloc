@@ -5,13 +5,14 @@ import 'asr_service.dart';
 import 'history_page.dart';
 import 'l10n/app_localizations.dart';
 
-/// App-lifetime engine instance shared by every page. Never disposed — the
-/// isolates are reclaimed when the process exits.
+/// App-lifetime settings and model downloads shared by every page.
+/// ConversationTasks owns and releases the per-conversation workers.
 final AsrService kAsr = AsrService();
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await kSettings.load();
+  await kAsr.loadPreferences();
   runApp(const VolocApp());
 }
 

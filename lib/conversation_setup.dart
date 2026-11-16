@@ -75,9 +75,11 @@ class _ConversationSetupPageState extends State<ConversationSetupPage> {
       await widget.asr.setSessionScript(_script);
     }
     if (!mounted) return;
-    await Navigator.of(context).pushReplacement(MaterialPageRoute<void>(
+    await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (_) => TranscriptScreen(asr: widget.asr),
-    ));
+    ),
+    );
+    if (mounted) Navigator.of(context).pop();
   }
 
   @override

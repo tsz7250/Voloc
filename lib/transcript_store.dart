@@ -73,6 +73,7 @@ class TranscriptStore {
   /// sessions) and the JSON meta file. The `.times` extension keeps the
   /// sidecar out of [list] (which only lists .txt).
   static String audioPath(String txtPath) => p.setExtension(txtPath, '.aac');
+  static String pcmPath(String txtPath) => p.setExtension(txtPath, '.pcm');
   static String metaPath(String txtPath) => p.setExtension(txtPath, '.times');
 
   /// Read the sidecar meta; missing or corrupt file → empty meta.
@@ -130,6 +131,7 @@ class TranscriptStore {
   void delete(String path) {
     File(path).deleteSync();
     _deleteSidecar(audioPath(path));
+    _deleteSidecar(pcmPath(path));
     _deleteSidecar(metaPath(path));
   }
 
@@ -149,6 +151,7 @@ class TranscriptStore {
     }
     File(path).renameSync(target);
     _renameSidecar(audioPath(path), audioPath(target));
+    _renameSidecar(pcmPath(path), pcmPath(target));
     _renameSidecar(metaPath(path), metaPath(target));
   }
 
@@ -157,7 +160,14 @@ class TranscriptStore {
   /// other mutations.
   Future<String> saveLines(String? path, List<String> lines) async {
     path ??= await _createFile();
-    File(path).writeAsStringSync(lines.join('\n'));
+    final pending = File('$path.tmp');
+    try {
+      pending.writeAsStringSync(lines.join('\n'), flush: true);
+      pending.renameSync(path);
+    } catch (_) {
+      if (pending.existsSync()) pending.deleteSync();
+      rethrow;
+    }
     return path;
   }
 

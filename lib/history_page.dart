@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'asr_service.dart';
 import 'conversation_setup.dart';
+import 'conversation_tasks.dart';
 import 'l10n/app_localizations.dart';
 import 'onboarding.dart';
 import 'recording_page.dart';
@@ -23,6 +24,8 @@ class HistoryPage extends StatefulWidget {
 
 class _HistoryPageState extends State<HistoryPage> {
   final TranscriptStore _store = TranscriptStore();
+  late final ConversationTasks _tasks;
+  int _reloadVersion = 0;
   final TextEditingController _searchCtrl = TextEditingController();
   List<ConversationEntry> _entries = [];
   bool _loading = true;
@@ -34,18 +37,33 @@ class _HistoryPageState extends State<HistoryPage> {
   @override
   void initState() {
     super.initState();
+    _tasks = ConversationTasks.forService(widget.asr);
+    _tasks.addListener(_onTasksChanged);
     _reload();
     _maybeOnboarding();
   }
 
   Future<void> _reload() async {
+    final version = ++_reloadVersion;
     final list = await _store.list();
-    if (mounted) {
+    if (mounted && version == _reloadVersion) {
       setState(() {
         _entries = list;
         _loading = false;
       });
     }
+  }
+
+  void _onTasksChanged() {
+    _selected.removeWhere(_tasks.isBusy);
+    _reload();
+  }
+
+  @override
+  void dispose() {
+    _tasks.removeListener(_onTasksChanged);
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   void _maybeOnboarding() {
@@ -79,7 +97,9 @@ class _HistoryPageState extends State<HistoryPage> {
   // ── Batch mode ──
 
   bool get _allSelected =>
-      _filtered.isNotEmpty && _filtered.every((e) => _selected.contains(e.path));
+      _selected.isNotEmpty && _filtered
+          .where((e) => !_tasks.isBusy(e.path))
+          .every((e) => _selected.contains(e.path));
 
   void _toggleSelecting() {
     setState(() {
@@ -104,12 +124,14 @@ class _HistoryPageState extends State<HistoryPage> {
       if (_allSelected) {
         _selected.clear();
       } else {
-        _selected..clear()..addAll(_filtered.map((e) => e.path));
+        _selected..clear()..addAll(_filtered.where((e) => !_tasks.isBusy(e.path))
+              .map((e) => e.path));
       }
     });
   }
 
   void _toggleSelected(String path) {
+    if (_tasks.isBusy(path)) return;
     setState(() {
       if (!_selected.remove(path)) _selected.add(path);
     });
@@ -140,13 +162,16 @@ class _HistoryPageState extends State<HistoryPage> {
     );
     if (!ok) return;
     for (final path in List.of(_selected)) {
+      if (_tasks.isBusy(path)) continue;
       _store.delete(path);
+      _tasks.forget(path);
     }
     _exitSelecting();
     _reload();
   }
 
   Future<bool> _confirmDelete(ConversationEntry e) async {
+    if (_tasks.isBusy(e.path)) return false;
     final l10n = AppLocalizations.of(context)!;
     return showConfirmDialog(
       context: context,
@@ -160,11 +185,14 @@ class _HistoryPageState extends State<HistoryPage> {
 
   Future<void> _delete(ConversationEntry e) async {
     if (!await _confirmDelete(e)) return;
+    if (_tasks.isBusy(e.path)) return;
     _store.delete(e.path);
+    _tasks.forget(e.path);
     _reload();
   }
 
   Future<void> _rename(ConversationEntry e) async {
+    if (_tasks.isBusy(e.path)) return;
     final l10n = AppLocalizations.of(context)!;
     final ctrl = TextEditingController(text: e.title);
     final name = await showDialog<String>(
@@ -186,11 +214,12 @@ class _HistoryPageState extends State<HistoryPage> {
         ],
       ),
     );
-    if (name == null) return;
+    if (name == null || _tasks.isBusy(e.path)) return;
     final trimmed = name.trim();
     if (trimmed.isEmpty || trimmed == e.title) return;
     try {
       _store.rename(e.path, trimmed);
+      _tasks.forget(e.path);
       _reload();
     } on ArgumentError {
       // Blank name after sanitizing — keep the old title.
@@ -402,6 +431,8 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   Widget _entryCard(ConversationEntry e) {
+    final task = _tasks.taskFor(e.path);
+    final busy = task?.busy ?? false;
     final scheme = Theme.of(context).colorScheme;
     final chars = e.content.replaceAll('\n', '').length;
     final firstLine =
@@ -437,6 +468,7 @@ class _HistoryPageState extends State<HistoryPage> {
                 itemBuilder: (_) => [
                   PopupMenuItem(
                     value: 'rename',
+                    enabled: !busy,
                     child: ListTile(
                       leading: const Icon(Icons.edit_outlined),
                       title: Text(AppLocalizations.of(context)!.rename),
@@ -446,6 +478,7 @@ class _HistoryPageState extends State<HistoryPage> {
                   ),
                   PopupMenuItem(
                     value: 'export',
+                    enabled: !busy,
                     child: ListTile(
                       leading: const Icon(Icons.ios_share_outlined),
                       title: Text(AppLocalizations.of(context)!.export),
@@ -455,6 +488,7 @@ class _HistoryPageState extends State<HistoryPage> {
                   ),
                   PopupMenuItem(
                     value: 'delete',
+                    enabled: !busy,
                     child: ListTile(
                       leading: const Icon(Icons.delete_outline),
                       title: Text(AppLocalizations.of(context)!.delete),
@@ -466,6 +500,29 @@ class _HistoryPageState extends State<HistoryPage> {
               ),
           ],
         ),
+        if (task != null && task.status != ConversationStatus.idle) ...[
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              if (busy) ...[
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                child: Text(
+                  conversationStatusLabel(
+                    task.status,
+                    AppLocalizations.of(context)!,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
         if (preview.isNotEmpty) ...[
           const SizedBox(height: 4),
           Text(
@@ -487,7 +544,7 @@ class _HistoryPageState extends State<HistoryPage> {
       child: Dismissible(
         key: ValueKey(e.path),
         // Swipe-to-delete conflicts with selection taps — disabled in batch mode.
-        direction: _selecting
+        direction: _selecting || busy
             ? DismissDirection.none
             : DismissDirection.endToStart,
         background: Container(
@@ -500,6 +557,7 @@ class _HistoryPageState extends State<HistoryPage> {
             _selecting ? Future.value(false) : _confirmDelete(e),
         onDismissed: (_) {
           _store.delete(e.path);
+          _tasks.forget(e.path);
           _reload();
         },
         child: Card(
@@ -526,7 +584,7 @@ class _HistoryPageState extends State<HistoryPage> {
                   ? Row(children: [
                       Checkbox(
                         value: _selected.contains(e.path),
-                        onChanged: (_) => _toggleSelected(e.path),
+                        onChanged: busy ? null : (_) => _toggleSelected(e.path),
                       ),
                       const SizedBox(width: 8),
                       Expanded(child: body),

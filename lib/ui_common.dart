@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -7,8 +8,22 @@ import 'package:share_plus/share_plus.dart';
 
 import 'app_settings.dart';
 import 'asr_models.dart';
+import 'audio_export.dart';
+import 'conversation_tasks.dart';
 import 'l10n/app_localizations.dart';
 import 'transcript_store.dart';
+
+String conversationStatusLabel(
+  ConversationStatus status,
+  AppLocalizations l10n,
+) =>
+    switch (status) {
+      ConversationStatus.queued => l10n.conversationQueued,
+      ConversationStatus.processing => l10n.conversationProcessing,
+      ConversationStatus.recording => l10n.conversationRecording,
+      ConversationStatus.failed => l10n.conversationFailed,
+      ConversationStatus.idle => '',
+    };
 
 /// Shared UI atoms used on every page — section headers, value rows,
 /// confirm dialogs, progress bars — so spacing, typography and colors
@@ -161,7 +176,48 @@ Future<void> showExportSheet(
   final hasTags = meta.starts.any((s) => s != null);
   final aacPath = TranscriptStore.audioPath(txtPath);
   final aac = File(aacPath);
-  final hasAudio = !recording && aac.existsSync() && aac.lengthSync() > 0;
+  final pcm = File(TranscriptStore.pcmPath(txtPath));
+  final hasAudio = !recording &&
+      ((aac.existsSync() && aac.lengthSync() > 0) ||
+          (pcm.existsSync() && pcm.lengthSync() > 0));
+
+  Future<void> shareAudio() async {
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => PopScope(
+          canPop: false,
+          child: AlertDialog(
+            content: Row(
+              children: [
+                const CircularProgressIndicator(),
+                const SizedBox(width: 20),
+                Expanded(child: Text(l10n.preparingExport)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    File? audio;
+    Object? failure;
+    try {
+      audio = await prepareAudioExport(txtPath);
+    } catch (e) {
+      failure = e;
+    }
+    if (!context.mounted) return;
+    Navigator.of(context, rootNavigator: true).pop();
+    if (failure != null) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(l10n.exportFailed)));
+      return;
+    }
+    await SharePlus.instance.share(
+      ShareParams(files: [XFile(audio!.path)], text: title),
+    );
+  }
 
   Future<void> shareTimed() async {
     final lines = File(txtPath)
@@ -206,8 +262,7 @@ Future<void> showExportSheet(
           enabled: hasAudio,
           onTap: () {
             Navigator.pop(sheetContext);
-            SharePlus.instance
-                .share(ShareParams(files: [XFile(aacPath)], text: title));
+            shareAudio();
           },
         ),
       ]),

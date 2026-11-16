@@ -60,6 +60,16 @@ class FinalSegment {
 }
 
 class AsrService extends ChangeNotifier {
+  AsrService({this.sessionWorker = false});
+
+  final bool sessionWorker;
+  bool _disposed = false;
+  bool Function(String modelId)? modelInUse;
+  void modelUsageChanged() => notifyListeners();
+  final Map<int, Completer<void>> _barriers = {};
+  int _barrierSequence = 0;
+  int _converting = 0;
+  Completer<void>? _conversionIdle;
   EngineState state = EngineState.uninitialized;
   String? error;
   final List<FinalSegment> finals = [];
@@ -69,6 +79,7 @@ class AsrService extends ChangeNotifier {
   // ── User settings ──
   /// Persisted default, preselected by the new-conversation setup page.
   String defaultLanguage = 'zh';
+
   /// Per-language model choice: language -> model id; 'bundled' means
   /// "recommended" (a legacy stored value — new flows always store real ids).
   final Map<String, String> modelChoice = {
@@ -76,6 +87,7 @@ class AsrService extends ChangeNotifier {
     'yue': bundledId,
     'en': bundledId,
   };
+
   /// Effective values for the current conversation.
   String language = 'zh';
   String script = 'simplified';
@@ -130,7 +142,21 @@ class AsrService extends ChangeNotifier {
     if (modelsDir != null) return;
     try {
       modelsDir = await prepareModels();
+      if (!sessionWorker && !_disposed) {
+        unawaited(_tracker.ensureStarted());
+        unawaited(_ensurePunctDownloaded());
+        unawaited(_ensureDraftDownloaded());
+      }
     } catch (_) {}
+  }
+
+  Future<void> loadPreferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    defaultLanguage = prefs.getString(_prefDefaultLanguage) ?? defaultLanguage;
+    for (final lang in modelChoice.keys.toList()) {
+      final value = prefs.getString('$_prefModelChoice$lang');
+      if (value != null) modelChoice[lang] = value;
+    }
   }
 
   Future<void> init() async {
@@ -138,19 +164,41 @@ class AsrService extends ChangeNotifier {
     state = EngineState.initializing;
     notifyListeners();
     try {
-      final prefs = await SharedPreferences.getInstance();
-      defaultLanguage = prefs.getString(_prefDefaultLanguage) ?? defaultLanguage;
-      for (final lang in modelChoice.keys.toList()) {
-        final v = prefs.getString('$_prefModelChoice$lang');
-        if (v != null) modelChoice[lang] = v;
-      }
+      if (!sessionWorker) await loadPreferences();
 
-      final modelsDir = await prepareModels();
+      final modelsDir = this.modelsDir ?? await prepareModels();
+      if (_disposed) return;
       this.modelsDir = modelsDir;
-      unawaited(_tracker.ensureStarted());
+      if (!sessionWorker) unawaited(_tracker.ensureStarted());
 
       _asrReceivePort = ReceivePort();
       _vadReceivePort = ReceivePort();
+      final asrReady = Completer<void>();
+      final vadReady = Completer<void>();
+      _asrReceivePort!.listen((message) {
+        if (!asrReady.isCompleted) {
+          if (message is SendPort) {
+            _asrSendPort = message;
+            asrReady.complete();
+          } else {
+            asrReady.completeError(StateError('$message'));
+          }
+        } else {
+          _onWorkerMessage(message);
+        }
+      });
+      _vadReceivePort!.listen((message) {
+        if (!vadReady.isCompleted) {
+          if (message is SendPort) {
+            _vadSendPort = message;
+            vadReady.complete();
+          } else {
+            vadReady.completeError(StateError('$message'));
+          }
+        } else {
+          _onWorkerMessage(message);
+        }
+      });
       _asrIsolate = await Isolate.spawn(
         _asrIsolateEntry,
         _AsrInitRequest(
@@ -160,25 +208,10 @@ class AsrService extends ChangeNotifier {
           language: language,
           choices: Map.of(modelChoice),
         ),
+        onError: _asrReceivePort!.sendPort,
       );
-      _asrSendPort = await _asrReceivePort!.first
-          .timeout(const Duration(seconds: 120)) as SendPort;
-
-      final vadReady = Completer<void>();
-      var initDone = false;
-      _vadReceivePort!.listen((message) {
-        if (!initDone) {
-          initDone = true;
-          if (message is SendPort) {
-            _vadSendPort = message;
-            vadReady.complete();
-          } else {
-            vadReady.completeError(Exception('Unexpected VAD init: $message'));
-          }
-          return;
-        }
-        _onWorkerMessage(message);
-      });
+      await asrReady.future.timeout(const Duration(seconds: 120));
+      if (_disposed) return;
 
       _vadIsolate = await Isolate.spawn(
         _vadIsolateEntry,
@@ -189,20 +222,22 @@ class AsrService extends ChangeNotifier {
           draftEnabled: _draftSupported,
           draftLanguage: language,
         ),
+        onError: _vadReceivePort!.sendPort,
       );
       await vadReady.future.timeout(const Duration(seconds: 120));
 
+      if (_disposed) return;
       state = EngineState.ready;
       // Punctuation is an automatic enhancement for every user (bundled
       // included) — fetch it in the background when missing.
-      unawaited(_ensurePunctDownloaded());
+      if (!sessionWorker) unawaited(_ensurePunctDownloaded());
       // Same for the per-language draft upgrade — invisible, no settings UI.
-      unawaited(_ensureDraftDownloaded());
+      if (!sessionWorker) unawaited(_ensureDraftDownloaded());
     } catch (e) {
       state = EngineState.error;
       error = '$e';
     }
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   /// Effective pass-2 model id for [language] ('bundled' = recommended).
@@ -237,7 +272,17 @@ class AsrService extends ChangeNotifier {
   }
 
   void _onWorkerMessage(dynamic message) {
-    if (message is _DraftText) {
+    if (message is _WorkerBarrier) {
+      _barriers.remove(message.id)?.complete();
+      return;
+    } else if (message is _RecognitionFailed || message is List) {
+      state = EngineState.error;
+      error = message is _RecognitionFailed ? message.error : '$message';
+      for (final barrier in _barriers.values) {
+        barrier.completeError(StateError(error!));
+      }
+      _barriers.clear();
+    } else if (message is _DraftText) {
       _setDraft(message.text);
     } else if (message is _SpeechState) {
       // Sent every chunk — notify only on change to keep the UI rebuild
@@ -250,9 +295,11 @@ class AsrService extends ChangeNotifier {
       // replaces it in place, so the live text never vanishes at a cut.
       if (message.index <= _resetBarrier) return;
       if (message.index > _maxIndex) _maxIndex = message.index;
-      finals.add(FinalSegment(message.index, raw: _draftRaw)
-        ..decoding = true
-        ..start = _segmentStart(message.samples));
+      finals.add(
+        FinalSegment(message.index, raw: _draftRaw)
+          ..decoding = true
+          ..start = _segmentStart(message.samples),
+      );
       _setDraft('');
     } else if (message is _SegmentFound) {
       // A segment still decoding from before the last reset — drop it.
@@ -298,7 +345,7 @@ class AsrService extends ChangeNotifier {
       unawaited(() async {
         try {
           final converted = await ChineseConverter.convert(raw, S2T());
-          if (_draftRaw == raw && script == 'traditional') {
+          if (!_disposed && _draftRaw == raw && script == 'traditional') {
             draft = converted;
             notifyListeners();
           }
@@ -311,15 +358,20 @@ class AsrService extends ChangeNotifier {
 
   Future<void> _convertSegment(FinalSegment s) async {
     if (s.edited) return;
+    if (_converting++ == 0) _conversionIdle = Completer<void>();
     try {
       final converted = await ChineseConverter.convert(s.raw, S2T());
-      if (finals.contains(s) && script == 'traditional') {
+      if (!_disposed && finals.contains(s) && script == 'traditional') {
         s.text = converted;
         s.converted = true;
         notifyListeners();
       }
     } catch (_) {
       // Conversion unavailable — keep the raw text.
+      s.converted = true;
+      if (!_disposed) notifyListeners();
+    } finally {
+      if (--_converting == 0) _conversionIdle?.complete();
     }
   }
 
@@ -354,13 +406,27 @@ class AsrService extends ChangeNotifier {
   /// dedicated model) is downloaded/deleted so the change takes effect at
   /// once.
   void refreshFinal() {
-    _asrSendPort?.send(_RebuildFinal(
-        language: language, modelId: _modelIdFor(language)));
+    _asrSendPort?.send(
+      _RebuildFinal(language: language, modelId: _modelIdFor(language)),
+    );
   }
 
   /// Emit any open speech segment (call when recording stops).
-  void flush() {
-    _vadSendPort?.send(_Flush());
+  Future<void> flush() async {
+    await drain(flush: true);
+    await _conversionIdle?.future;
+  }
+
+  /// Bound replay buffering and acknowledge all work before the barrier.
+  Future<void> drain({bool flush = false}) {
+    if (state != EngineState.ready || _vadSendPort == null) {
+      return Future.error(StateError(error ?? 'Recognizer is not ready'));
+    }
+    final id = ++_barrierSequence;
+    final done = Completer<void>();
+    _barriers[id] = done;
+    _vadSendPort!.send(_WorkerBarrier(id, flush: flush));
+    return done.future;
   }
 
   // ── Document editor ──
@@ -386,12 +452,13 @@ class AsrService extends ChangeNotifier {
     if (value == language) return;
     language = value;
     notifyListeners();
-    _asrSendPort?.send(_RebuildFinal(
-        language: language, modelId: _modelIdFor(language)));
+    _asrSendPort?.send(
+      _RebuildFinal(language: language, modelId: _modelIdFor(language)),
+    );
     _vadSendPort?.send(_SetDraftEnabled(_draftSupported, language: language));
     // The new language's draft upgrade may not be on disk yet — fetch it in
     // the background and hot-swap when done.
-    unawaited(_ensureDraftDownloaded());
+    if (!sessionWorker) unawaited(_ensureDraftDownloaded());
   }
 
   Future<void> setSessionScript(String value) async {
@@ -428,8 +495,10 @@ class AsrService extends ChangeNotifier {
     notifyListeners();
 
     if (value == 'traditional') {
-      await Future
-          .wait([for (final s in finals) if (!s.edited) _convertSegment(s)]);
+      await Future.wait([
+        for (final s in finals)
+          if (!s.edited) _convertSegment(s),
+      ]);
       if (_draftRaw.isNotEmpty) {
         try {
           draft = await ChineseConverter.convert(_draftRaw, S2T());
@@ -454,15 +523,21 @@ class AsrService extends ChangeNotifier {
     final dir = modelsDir;
     if (dir == null) throw Exception('模型目錄尚未就緒');
     await _tracker.ensureStarted();
-    downloads[m.id] =
-        DownloadProgress.forModel(m, fraction: 0, currentFile: '');
+    downloads[m.id] = DownloadProgress.forModel(
+      m,
+      fraction: 0,
+      currentFile: '',
+    );
     notifyListeners();
     try {
       // Awaited downloads report progress through the per-call callbacks —
       // the shared updates stream never sees those tasks.
-      await downloadModel(m, dir,
-          onProgress: (f, fraction) =>
-              _tracker.foldFileProgress(m, dir, f, fraction));
+      await downloadModel(
+        m,
+        dir,
+        onProgress: (f, fraction) =>
+            _tracker.foldFileProgress(m, dir, f, fraction),
+      );
       // Models without their own punctuation need the shared punct model —
       // fetch it right after (best effort; the wizard lists it separately
       // and the next launch retries).
@@ -486,6 +561,9 @@ class AsrService extends ChangeNotifier {
   /// Uninstall a downloaded model. The shared punctuation model is kept on
   /// disk — other models may still need it.
   Future<void> deleteDedicated(DedicatedModel m) async {
+    if (modelInUse?.call(m.id) ?? false) {
+      throw StateError('Model is in use');
+    }
     final dir = modelsDir;
     if (dir == null) return;
     await deleteModel(m, dir);
@@ -493,13 +571,53 @@ class AsrService extends ChangeNotifier {
     notifyListeners();
   }
 
-  @override
-  void dispose() {
-    _tracker.dispose();
+  Future<void>? _releasing;
+
+  Future<void> releaseWorkers() =>
+      _releasing ??= _releaseWorkers().whenComplete(() => _releasing = null);
+
+  Future<void> _releaseWorkers() async {
+    final pending = <Future<void>>[];
+    for (final port in [_vadSendPort, _asrSendPort]) {
+      if (port == null) continue;
+      final id = ++_barrierSequence;
+      final done = Completer<void>();
+      _barriers[id] = done;
+      pending.add(done.future);
+      port.send(_Shutdown(id));
+    }
+    try {
+      await Future.wait(pending).timeout(const Duration(seconds: 5));
+    } catch (_) {
+      // A failed worker may not acknowledge shutdown; reclaim its isolate.
+    }
     _vadIsolate?.kill(priority: Isolate.immediate);
     _asrIsolate?.kill(priority: Isolate.immediate);
     _vadReceivePort?.close();
     _asrReceivePort?.close();
+    _vadIsolate = null;
+    _asrIsolate = null;
+    _vadReceivePort = null;
+    _asrReceivePort = null;
+    _vadSendPort = null;
+    _asrSendPort = null;
+    _maxIndex = -1;
+    _resetBarrier = -1;
+    draft = '';
+    _draftRaw = '';
+    isSpeech = false;
+    for (final barrier in _barriers.values) {
+      barrier.completeError(StateError('Recognizer stopped'));
+    }
+    _barriers.clear();
+    state = EngineState.uninitialized;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _tracker.dispose();
+    unawaited(releaseWorkers());
     super.dispose();
   }
 }
@@ -513,7 +631,21 @@ class _AudioChunk {
 
 class _Reset {}
 
-class _Flush {}
+class _WorkerBarrier {
+  final int id;
+  final bool flush;
+  const _WorkerBarrier(this.id, {this.flush = false});
+}
+
+class _Shutdown {
+  final int id;
+  const _Shutdown(this.id);
+}
+
+class _RecognitionFailed {
+  final String error;
+  const _RecognitionFailed(this.error);
+}
 
 class _ResetDone {}
 
@@ -536,8 +668,11 @@ class _AsrSegmentRequest {
   final int index;
   final Float32List samples;
   final int sampleRate;
-  const _AsrSegmentRequest(
-      {required this.index, required this.samples, required this.sampleRate});
+  const _AsrSegmentRequest({
+    required this.index,
+    required this.samples,
+    required this.sampleRate,
+  });
 }
 
 class _SegmentDetected {
@@ -627,7 +762,8 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
   // is on disk — pass 1 simply emits nothing until the download lands.
   var draftRecognizer = req.draftEnabled
       ? sherpa_onnx.OnlineRecognizer(
-          draftConfig(req.modelsDir, language: req.draftLanguage)!)
+          draftConfig(req.modelsDir, language: req.draftLanguage)!,
+        )
       : null;
   var draftLanguage = req.draftLanguage;
   var draftStream = draftRecognizer?.createStream();
@@ -653,11 +789,13 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
       for (final to in bounds) {
         final idx = segmentIndex++;
         req.uiSendPort.send(_SegmentDetected(idx, samples: to - from));
-        req.asrSegmentPort.send(_AsrSegmentRequest(
-          index: idx,
-          samples: Float32List.sublistView(segSamples, from, to),
-          sampleRate: 16000,
-        ));
+        req.asrSegmentPort.send(
+          _AsrSegmentRequest(
+            index: idx,
+            samples: Float32List.sublistView(segSamples, from, to),
+            sampleRate: 16000,
+          ),
+        );
         from = to;
       }
       vad.pop();
@@ -676,8 +814,57 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
     drainSegments();
   }
 
+  void acceptInput(Float32List samples) {
+    vad.acceptWaveform(samples);
+
+    // Force-cut long open speech: after 30s wait for a quiet window (a
+    // natural pause — no mid-word split), hard-cut at 35s if none appears.
+    if (vad.isDetected()) {
+      openSamples += samples.length;
+      final seconds = openSamples / 16000;
+      if (seconds >= kMaxSegmentForceCutSeconds ||
+          (seconds >= kMaxSegmentSeconds && rms(samples) < kForceCutRms)) {
+        forceCut();
+      }
+    } else {
+      openSamples = 0;
+    }
+
+    // Pass 1: update the live draft (only while a draft model is loaded).
+    final r = draftRecognizer;
+    final s = draftStream;
+    if (draftEnabled && r != null && s != null) {
+      s.acceptWaveform(samples: samples, sampleRate: 16000);
+      while (r.isReady(s)) {
+        r.decode(s);
+      }
+      final draftText = r.getResult(s).text;
+      if (draftText != lastDraftSent) {
+        lastDraftSent = draftText;
+        req.uiSendPort.send(_DraftText(draftText));
+      }
+    }
+
+    req.uiSendPort.send(_SpeechState(vad.isDetected()));
+    drainSegments();
+  }
+
+  void flushInput() {
+    vad.flush();
+    openSamples = 0;
+    drainSegments();
+  }
+
   receivePort.listen((message) {
     try {
+      if (message is _Shutdown) {
+        draftStream?.free();
+        draftRecognizer?.free();
+        vad.free();
+        req.uiSendPort.send(_WorkerBarrier(message.id));
+        receivePort.close();
+        return;
+      }
       if (message is _Reset) {
         vad.reset();
         openSamples = 0;
@@ -688,10 +875,11 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
         req.uiSendPort.send(_ResetDone());
         return;
       }
-      if (message is _Flush) {
-        vad.flush();
-        openSamples = 0;
-        drainSegments();
+      if (message is _WorkerBarrier) {
+        if (message.flush) {
+          flushInput();
+        }
+        req.asrSegmentPort.send(message);
         return;
       }
       if (message is _SetDraftEnabled) {
@@ -727,42 +915,10 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
       if (message is! _AudioChunk) return;
 
       final samples = message.samples;
-
-      vad.acceptWaveform(samples);
-
-      // Force-cut long open speech: after 30s wait for a quiet window (a
-      // natural pause — no mid-word split), hard-cut at 35s if none appears.
-      if (vad.isDetected()) {
-        openSamples += samples.length;
-        final seconds = openSamples / 16000;
-        if (seconds >= kMaxSegmentForceCutSeconds ||
-            (seconds >= kMaxSegmentSeconds && rms(samples) < kForceCutRms)) {
-          forceCut();
-        }
-      } else {
-        openSamples = 0;
-      }
-
-      // Pass 1: update the live draft (only while a draft model is loaded).
-      final r = draftRecognizer;
-      final s = draftStream;
-      if (draftEnabled && r != null && s != null) {
-        s.acceptWaveform(samples: samples, sampleRate: 16000);
-        while (r.isReady(s)) {
-          r.decode(s);
-        }
-        final draftText = r.getResult(s).text;
-        if (draftText != lastDraftSent) {
-          lastDraftSent = draftText;
-          req.uiSendPort.send(_DraftText(draftText));
-        }
-      }
-
-      // VAD: emit completed speech segments to pass 2.
-      req.uiSendPort.send(_SpeechState(vad.isDetected()));
-      drainSegments();
+      acceptInput(samples);
     } catch (e, st) {
       debugPrint('VAD isolate error: $e\n$st');
+      req.uiSendPort.send(_RecognitionFailed('$e'));
     }
   });
 }
@@ -780,15 +936,18 @@ typedef _FinalEngines = ({
 /// the llama.cpp FFI path; [choice.config] is a placeholder then and must
 /// not be instantiated. Nano is self-punctuating.
 _FinalEngines _buildFinal(
-    ({sherpa_onnx.OfflineRecognizerConfig? config, bool selfPunctuating, bool funasr})
-        choice,
-    String modelsDir) {
+  ({
+    sherpa_onnx.OfflineRecognizerConfig? config,
+    bool selfPunctuating,
+    bool funasr,
+  }) choice,
+  String modelsDir,
+) {
   final funasr = choice.funasr ? FunasrAsr.tryOpen(modelsDir) : null;
   return (
     funasr: funasr,
-    recognizer: funasr != null
-        ? null
-        : sherpa_onnx.OfflineRecognizer(choice.config!),
+    recognizer:
+        funasr != null ? null : sherpa_onnx.OfflineRecognizer(choice.config!),
     punct: funasr != null || choice.selfPunctuating
         ? null
         : createPunctuation(modelsDir),
@@ -797,34 +956,68 @@ _FinalEngines _buildFinal(
 
 Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
   await sherpa_onnx.initBindingsAsync();
+  if (!['off', 'system', 'dpdfnet'].contains(kDenoiseMode)) {
+    throw StateError('Unknown VOLOC_DENOISE: $kDenoiseMode');
+  }
 
   // 'bundled' is a legacy stored value meaning "recommended model".
   final choice = resolveFinalConfig(
-      req.modelsDir, req.language, req.choices[req.language] ?? bundledId);
+    req.modelsDir,
+    req.language,
+    req.choices[req.language] ?? bundledId,
+  );
   if (choice == null) {
     throw StateError(
-        'no final ASR model downloaded for ${req.language} — onboarding '
-        'download must complete before entering the app');
+      'no final ASR model downloaded for ${req.language} — onboarding '
+      'download must complete before entering the app',
+    );
   }
   var eng = _buildFinal(choice, req.modelsDir);
   var funasr = eng.funasr;
   var recognizer = eng.recognizer;
   var punct = eng.punct;
+  sherpa_onnx.OfflineSpeechDenoiser? denoiser;
+  final denoiseLoad = Stopwatch()..start();
+  if (kDenoiseMode == 'dpdfnet') {
+    try {
+      denoiser = sherpa_onnx.OfflineSpeechDenoiser(dpdfnetConfig(req.modelsDir));
+    } catch (e) {
+      debugPrint('DPDFNet initialization failed; using raw: $e');
+    }
+  }
+  denoiseLoad.stop();
   final receivePort = ReceivePort();
   req.readyPort.send(receivePort.sendPort);
 
   receivePort.listen((message) {
+    if (message is _Shutdown) {
+      denoiser?.free();
+      recognizer?.free();
+      punct?.free();
+      funasr?.close();
+      req.resultPort.send(_WorkerBarrier(message.id));
+      receivePort.close();
+      return;
+    }
+    if (message is _WorkerBarrier) {
+      req.resultPort.send(message);
+      return;
+    }
     if (message is _RebuildFinal) {
       // Settings change: rebuild with the new model/language. Isolate
       // messages are processed sequentially, so no decode is in flight.
       try {
         final choice = resolveFinalConfig(
-            req.modelsDir, message.language, message.modelId);
+          req.modelsDir,
+          message.language,
+          message.modelId,
+        );
         if (choice == null) {
           // Nothing usable on disk for the new language — keep the current
           // recognizer until a download lands.
           debugPrint(
-              'no ASR model for ${message.language}, keeping the current one');
+            'no ASR model for ${message.language}, keeping the current one',
+          );
           return;
         }
         final eng = _buildFinal(choice, req.modelsDir);
@@ -841,18 +1034,42 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
       return;
     }
     if (message is! _AsrSegmentRequest) return;
+    final wallWatch = Stopwatch()..start();
+    var fallback = kDenoiseMode == 'dpdfnet' && denoiser == null;
+    final samples = denoiser == null
+        ? message.samples
+        : enhanceFinalSegment(message.samples, message.sampleRate,
+            (padded) => denoiser!.run(samples: padded, sampleRate: message.sampleRate),
+            (e) {
+              fallback = true;
+              debugPrint('DPDFNet segment ${message.index} failed; using raw: $e');
+            });
+    final denoiseUs = wallWatch.elapsedMicroseconds;
+    void logPerformance() {
+      final total = wallWatch.elapsedMicroseconds / 1e6;
+      final audio = message.samples.length / message.sampleRate;
+      debugPrint('FINAL_PERF mode=$kDenoiseMode segment=${message.index} '
+          'audio=$audio denoise=${denoiseUs / 1e6} '
+          'decode=${total - denoiseUs / 1e6} total=$total '
+          'rtf=${audio == 0 ? 0 : total / audio} fallback=$fallback '
+          'denoise_load=${denoiseLoad.elapsedMicroseconds / 1e6}');
+    }
     final f = funasr;
     if (f != null) {
       try {
         final sw = Stopwatch()..start();
-        final text = f.transcribe(message.samples);
+        final text = f.transcribe(samples);
         final wall = sw.elapsedMilliseconds;
-        debugPrint('funasr: $wall ms / ${message.samples.length ~/ 16000} s'
-            ' RTF=${(wall / 1000 / (message.samples.length / 16000)).toStringAsFixed(3)}');
+        debugPrint(
+          'funasr: $wall ms / ${message.samples.length ~/ 16000} s'
+          ' RTF=${(wall / 1000 / (message.samples.length / 16000)).toStringAsFixed(3)}',
+        );
         req.resultPort.send(_SegmentFound(message.index, text));
       } catch (e, st) {
         debugPrint('funasr error: $e\n$st');
-        req.resultPort.send(_SegmentFound(message.index, ''));
+        req.resultPort.send(_RecognitionFailed('$e'));
+      } finally {
+        logPerformance();
       }
       return;
     }
@@ -861,7 +1078,9 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
     try {
       final stream = r.createStream();
       stream.acceptWaveform(
-          samples: message.samples, sampleRate: message.sampleRate);
+        samples: samples,
+        sampleRate: message.sampleRate,
+      );
       r.decode(stream);
       var text = r.getResult(stream).text;
       stream.free();
@@ -874,6 +1093,9 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
       req.resultPort.send(_SegmentFound(message.index, text));
     } catch (e, st) {
       debugPrint('ASR isolate error: $e\n$st');
+      req.resultPort.send(_RecognitionFailed('$e'));
+    } finally {
+      logPerformance();
     }
   });
 }

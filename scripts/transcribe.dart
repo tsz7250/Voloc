@@ -6,6 +6,8 @@
 //                                        [--model <dir> --kind sensevoice|paraformer|fireRedAsr|whisper|transducer|wenet-ctc|moonshine2]
 //                                        [--tokens <path>]
 //                                        [--punct <model.onnx>]
+//                                        [--denoise <gtcrn.onnx>]
+//                                        [--dpdfnet <models-directory>] (pass 2 only, 12 dB)
 //                                        [--out <path>]
 //
 // <wav> 需為 16kHz 單聲道 PCM WAV；其他取樣率會印警告。
@@ -38,6 +40,8 @@ Future<void> main(List<String> args) async {
   var useVad = false;
   String? tokens;
   String? punctPath;
+  String? denoisePath;
+  String? dpdfnetDir;
   String? outPath;
 
   for (var i = 0; i < args.length; i++) {
@@ -54,6 +58,10 @@ Future<void> main(List<String> args) async {
         tokens = args[++i];
       case '--punct':
         punctPath = args[++i];
+      case '--denoise':
+        denoisePath = args[++i];
+      case '--dpdfnet':
+        dpdfnetDir = args[++i];
       case '--out':
         outPath = args[++i];
       default:
@@ -64,15 +72,59 @@ Future<void> main(List<String> args) async {
     stderr.writeln('usage: dart run scripts/transcribe.dart <wav> [options]');
     exit(2);
   }
+  if (dpdfnetDir != null && denoisePath != null) {
+    throw ArgumentError('Do not stack denoisers');
+  }
 
   final wave = sherpa_onnx.readWave(wavPath);
   final duration = wave.samples.length / wave.sampleRate;
+  if (wave.sampleRate != 16000 || wave.samples.isEmpty) {
+    throw ArgumentError('Evaluation requires nonempty 16 kHz PCM WAV');
+  }
   if (wave.sampleRate != 16000) {
     stderr.writeln('警告: 取樣率 ${wave.sampleRate} Hz（非 16000），結果會不正確，'
         '請先轉檔成 16kHz 單聲道 WAV');
   }
   stderr.writeln(
       '音檔: $wavPath  ${duration.toStringAsFixed(1)}s  ${wave.sampleRate}Hz');
+
+  var inputSamples = wave.samples;
+  var inputRate = wave.sampleRate;
+  var denoiseSecs = 0.0;
+  if (denoisePath != null) {
+    final denoiseWatch = Stopwatch()..start();
+    final denoiser = sherpa_onnx.OnlineSpeechDenoiser(
+      sherpa_onnx.OnlineSpeechDenoiserConfig(
+        model: sherpa_onnx.OfflineSpeechDenoiserModelConfig(
+          gtcrn: sherpa_onnx.OfflineSpeechDenoiserGtcrnModelConfig(
+              model: denoisePath),
+          numThreads: 1,
+          debug: false,
+          provider: 'cpu',
+        ),
+      ),
+    );
+    final output = <double>[];
+    final frame = denoiser.frameShiftInSamples;
+    for (var off = 0; off < inputSamples.length; off += frame) {
+      final end = off + frame < inputSamples.length
+          ? off + frame
+          : inputSamples.length;
+      output.addAll(denoiser
+          .run(
+            samples: Float32List.sublistView(inputSamples, off, end),
+            sampleRate: inputRate,
+          )
+          .samples);
+    }
+    output.addAll(denoiser.flush().samples);
+    inputRate = denoiser.sampleRate;
+    denoiser.free();
+    inputSamples = Float32List.fromList(output);
+    denoiseSecs = denoiseWatch.elapsedMilliseconds / 1000;
+    stderr.writeln('降噪: ${denoiseSecs.toStringAsFixed(2)}s '
+        '輸出=${inputSamples.length / inputRate}s');
+  }
 
   final cfg = modelDir == null
       ? _senseVoiceConfig('assets/models', lang)
@@ -98,17 +150,48 @@ Future<void> main(List<String> args) async {
     }
   }
 
+  final denoiseLoadWatch = Stopwatch()..start();
+  final finalDenoiser = dpdfnetDir == null ? null :
+      sherpa_onnx.OfflineSpeechDenoiser(dpdfnetConfig(dpdfnetDir));
+  final denoiseLoadSecs = denoiseLoadWatch.elapsedMicroseconds / 1e6;
+  var maxDenoiseSecs = 0.0;
+  var decodeSecs = 0.0;
+  String decodePiece(Float32List piece) {
+    var samples = piece;
+    if (finalDenoiser != null) {
+      final timer = Stopwatch()..start();
+      // Evaluation must fail rather than accidentally score a raw fallback.
+      samples = enhanceFinalSegment(piece, 16000,
+          (padded) => finalDenoiser.run(samples: padded, sampleRate: 16000),
+          (error) => throw StateError('DPDFNet evaluation failed: $error'));
+      final elapsed = timer.elapsedMicroseconds / 1e6;
+      denoiseSecs += elapsed;
+      if (elapsed > maxDenoiseSecs) maxDenoiseSecs = elapsed;
+    }
+    final timer = Stopwatch()..start();
+    final stream = recognizer.createStream();
+    try {
+      stream.acceptWaveform(samples: samples, sampleRate: 16000);
+      recognizer.decode(stream);
+      return addPunct(recognizer.getResult(stream).text.trim());
+    } finally {
+      stream.free();
+      decodeSecs += timer.elapsedMicroseconds / 1e6;
+    }
+  }
+  sw.reset();
+
   var text = '';
   var segments = 0;
   var speechSecs = 0.0;
   if (useVad) {
     // 長音檔：Silero VAD 切段後逐段解碼（模擬 app 的 Pass 2 流程）。
     // VAD 不會自動重取樣 — offline stream 會，VAD 不會。
-    var samples = wave.samples;
-    if (wave.sampleRate != 16000) {
+    var samples = inputSamples;
+    if (inputRate != 16000) {
       stderr.writeln(
-          'resample: rate=${wave.sampleRate} len=${samples.length}');
-      final ratio = wave.sampleRate / 16000;
+          'resample: rate=$inputRate len=${samples.length}');
+      final ratio = inputRate / 16000;
       final n = (samples.length / ratio).floor();
       final out = Float32List(n);
       for (var i = 0; i < n; i++) {
@@ -142,12 +225,11 @@ Future<void> main(List<String> args) async {
           from = to;
           segments++;
           speechSecs += piece.length / 16000;
-          final stream = recognizer.createStream();
-          stream.acceptWaveform(samples: piece, sampleRate: 16000);
-          recognizer.decode(stream);
-          final t = addPunct(recognizer.getResult(stream).text.trim());
-          stream.free();
-          if (t.isNotEmpty) segText.write(t);
+          final t = decodePiece(piece);
+          if (t.isNotEmpty) {
+            if (segText.isNotEmpty) segText.write(' ');
+            segText.write(t);
+          }
         }
         if (segText.isNotEmpty) parts.writeln(segText);
       }
@@ -156,10 +238,24 @@ Future<void> main(List<String> args) async {
     // 餵 512 樣本視窗 — 與 app 相同。sherpa VAD 對大塊 acceptWaveform
     // 行為不定（實測 30s 大塊會漏偵測），官方亦警告 silero 以 512 視窗訓練。
     const chunk = 512;
+    var openSamples = 0;
     for (var off = 0; off < samples.length; off += chunk) {
       final end =
           off + chunk > samples.length ? samples.length : off + chunk;
-      vad.acceptWaveform(Float32List.sublistView(samples, off, end));
+      final frame = Float32List(chunk)..setRange(0, end - off, samples, off);
+      vad.acceptWaveform(frame);
+      if (vad.isDetected()) {
+        openSamples += chunk;
+        var energy = 0.0;
+        for (final value in frame) { energy += value * value; }
+        if (openSamples >= 35 * 16000 ||
+            (openSamples >= kMaxSegmentSeconds * 16000 && energy / chunk < 0.0001)) {
+          vad.flush();
+          openSamples = 0;
+        }
+      } else {
+        openSamples = 0;
+      }
       drain();
     }
     vad.flush();
@@ -167,17 +263,15 @@ Future<void> main(List<String> args) async {
     vad.free();
     text = parts.toString().trim();
   } else {
-    final stream = recognizer.createStream();
-    stream.acceptWaveform(samples: wave.samples, sampleRate: wave.sampleRate);
-    recognizer.decode(stream);
-    text = addPunct(recognizer.getResult(stream).text.trim());
-    stream.free();
+    text = decodePiece(inputSamples);
   }
   recognizer.free();
   punct?.free();
-  final decodeSecs = sw.elapsedMilliseconds / 1000;
+  finalDenoiser?.free();
 
-  final rtf = duration == 0 ? 0.0 : decodeSecs / duration;
+  final totalSecs = sw.elapsedMicroseconds / 1e6 +
+      (denoisePath != null ? denoiseSecs : 0);
+  final rtf = duration == 0 ? 0.0 : totalSecs / duration;
   print('── 轉錄結果 ──');
   print(text);
   print('── 效能 ──');
@@ -185,12 +279,17 @@ Future<void> main(List<String> args) async {
     print('VAD 切出 $segments 段，語音共 ${speechSecs.toStringAsFixed(1)}s');
   }
   print('模型載入 ${loadSecs.toStringAsFixed(2)}s／'
-      '解碼 ${decodeSecs.toStringAsFixed(2)}s／'
+      '降噪 ${denoiseSecs.toStringAsFixed(2)}s／解碼 ${decodeSecs.toStringAsFixed(2)}s／'
       '音長 ${duration.toStringAsFixed(1)}s／'
       'RTF ${rtf.toStringAsFixed(2)}${rtf < 1 ? '（即時跟得上）' : '（落後）'}');
   // 純 ASCII 效能行 — 給驅動腳本抽數值用(中文行過 console 編碼會失真)。
-  print('PERF load=${loadSecs.toStringAsFixed(2)}s decode=${decodeSecs.toStringAsFixed(2)}s '
-      'audio=${duration.toStringAsFixed(1)}s rtf=${rtf.toStringAsFixed(3)}');
+  print('PERF load=${loadSecs.toStringAsFixed(2)}s denoise=${denoiseSecs.toStringAsFixed(2)}s '
+      'decode=${decodeSecs.toStringAsFixed(2)}s total=${totalSecs.toStringAsFixed(2)}s '
+      'audio=${duration.toStringAsFixed(1)}s rtf=${rtf.toStringAsFixed(3)} '
+      'denoise_rtf=${(denoiseSecs / duration).toStringAsFixed(4)} '
+      'decode_rtf=${(decodeSecs / duration).toStringAsFixed(4)} '
+      'max_denoise=${maxDenoiseSecs.toStringAsFixed(4)} '
+      'denoise_load=${denoiseLoadSecs.toStringAsFixed(4)}');
   if (outPath != null) {
     File(outPath).writeAsStringSync(text);
     stderr.writeln('已寫 $outPath');

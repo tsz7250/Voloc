@@ -21,6 +21,15 @@ void main() {
     tmp.deleteSync(recursive: true);
   });
 
+  test('DPDFNet uses conservative offline configuration', () {
+    final cfg = dpdfnetConfig(tmp.path);
+    expect(kDenoiseMode, 'dpdfnet');
+    expect(cfg.model.dpdfnet.model, p.join(tmp.path, kDpdfnetModelFile));
+    expect(cfg.model.dpdfnet.attenuationLimitDb, 12);
+    expect(cfg.model.numThreads, 1);
+    expect(cfg.model.debug, isFalse);
+  });
+
   void touch(String rel, int size) {
     final f = File(p.join(tmp.path, rel));
     f.createSync(recursive: true);

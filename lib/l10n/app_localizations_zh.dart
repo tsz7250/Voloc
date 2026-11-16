@@ -197,7 +197,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get exitAndSaveTitle => '結束並儲存？';
 
   @override
-  String get exitAndSaveBody => '停止錄音，等最後一段辨識完並存檔後離開。';
+  String get exitAndSaveBody => '停止录音并返回，语音识别将在后台继续处理。';
 
   @override
   String get keepRecording => '繼續錄音';
@@ -393,6 +393,30 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get languagesAndModels => '語言與模型';
+
+  @override
+  String get conversationQueued => '等待处理';
+
+  @override
+  String get conversationProcessing => '处理中';
+
+  @override
+  String get conversationRecording => '录音中';
+
+  @override
+  String get conversationFailed => '处理失败';
+
+  @override
+  String get preparingExport => '正在准备音频导出…';
+
+  @override
+  String get exportFailed => '无法导出音频';
+
+  @override
+  String get modelInUse => '模型使用中';
+
+  @override
+  String get conversationSaveFailed => '无法保存对话，请重试';
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hans`).
@@ -587,7 +611,7 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get exitAndSaveTitle => '结束并保存？';
 
   @override
-  String get exitAndSaveBody => '停止录音，等最后一段辨识完并存档后离开。';
+  String get exitAndSaveBody => '停止录音并返回，语音识别将在后台继续处理。';
 
   @override
   String get keepRecording => '继续录音';
@@ -783,6 +807,30 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
 
   @override
   String get languagesAndModels => '语言与模型';
+
+  @override
+  String get conversationQueued => '等待处理';
+
+  @override
+  String get conversationProcessing => '处理中';
+
+  @override
+  String get conversationRecording => '录音中';
+
+  @override
+  String get conversationFailed => '处理失败';
+
+  @override
+  String get preparingExport => '正在准备音频导出…';
+
+  @override
+  String get exportFailed => '无法导出音频';
+
+  @override
+  String get modelInUse => '模型使用中';
+
+  @override
+  String get conversationSaveFailed => '无法保存对话，请重试';
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hant`).
@@ -977,7 +1025,7 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get exitAndSaveTitle => '結束並儲存？';
 
   @override
-  String get exitAndSaveBody => '停止錄音，等最後一段辨識完並存檔後離開。';
+  String get exitAndSaveBody => '停止錄音並返回，語音辨識將繼續在背景處理。';
 
   @override
   String get keepRecording => '繼續錄音';
@@ -1173,4 +1221,28 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get languagesAndModels => '語言與模型';
+
+  @override
+  String get conversationQueued => '等待處理';
+
+  @override
+  String get conversationProcessing => '處理中';
+
+  @override
+  String get conversationRecording => '錄音中';
+
+  @override
+  String get conversationFailed => '處理失敗';
+
+  @override
+  String get preparingExport => '正在準備音訊匯出…';
+
+  @override
+  String get exportFailed => '無法匯出音訊';
+
+  @override
+  String get modelInUse => '模型使用中';
+
+  @override
+  String get conversationSaveFailed => '無法儲存對話，請重試';
 }

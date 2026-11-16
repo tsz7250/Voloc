@@ -73,6 +73,19 @@ void main() {
       expect(TranscriptStore.metaPath('/x/對話_1.txt'), '/x/對話_1.times');
     });
 
+    test('raw PCM follows conversation rename and deletion', () async {
+      mockPathProvider();
+      final store = TranscriptStore();
+      final path = await store.saveLines(null, ['text']);
+      final pcm = File(TranscriptStore.pcmPath(path))..writeAsBytesSync([1, 2]);
+      store.rename(path, 'raw audio');
+      final renamed = (await store.list()).single.path;
+      expect(pcm.existsSync(), isFalse);
+      expect(File(TranscriptStore.pcmPath(renamed)).readAsBytesSync(), [1, 2]);
+      store.delete(renamed);
+      expect(File(TranscriptStore.pcmPath(renamed)).existsSync(), isFalse);
+    });
+
     test('readMeta returns empty for missing and corrupt files', () async {
       mockPathProvider();
       final store = TranscriptStore();

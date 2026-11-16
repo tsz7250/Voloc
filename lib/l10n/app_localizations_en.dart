@@ -202,7 +202,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get exitAndSaveBody =>
-      'Stop recording and wait for the last segment to finish and save.';
+      'Stop recording and return. Transcription will continue in the background.';
 
   @override
   String get keepRecording => 'Keep recording';
@@ -404,4 +404,28 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get languagesAndModels => 'Languages & models';
+
+  @override
+  String get conversationQueued => 'Waiting to process';
+
+  @override
+  String get conversationProcessing => 'Processing';
+
+  @override
+  String get conversationRecording => 'Recording';
+
+  @override
+  String get conversationFailed => 'Processing failed';
+
+  @override
+  String get preparingExport => 'Preparing audio export…';
+
+  @override
+  String get exportFailed => 'Could not export audio';
+
+  @override
+  String get modelInUse => 'Model is in use';
+
+  @override
+  String get conversationSaveFailed => 'Could not save the conversation';
 }

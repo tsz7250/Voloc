@@ -246,8 +246,12 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> {
     if (_downloaded(m)) {
       return IconButton(
         icon: const Icon(Icons.delete_outline),
-        tooltip: l10n.deleteModelTooltip,
-        onPressed: () => _confirmDelete(m),
+        tooltip: (_asr.modelInUse?.call(m.id) ?? false)
+            ? l10n.modelInUse
+            : l10n.deleteModelTooltip,
+        onPressed: (_asr.modelInUse?.call(m.id) ?? false)
+            ? null
+            : () => _confirmDelete(m),
       );
     }
     return IconButton(

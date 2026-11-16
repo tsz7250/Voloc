@@ -433,7 +433,7 @@ abstract class AppLocalizations {
   /// No description provided for @exitAndSaveBody.
   ///
   /// In zh_Hant, this message translates to:
-  /// **'停止錄音，等最後一段辨識完並存檔後離開。'**
+  /// **'停止錄音並返回，語音辨識將繼續在背景處理。'**
   String get exitAndSaveBody;
 
   /// No description provided for @keepRecording.
@@ -789,6 +789,54 @@ abstract class AppLocalizations {
   /// In zh_Hant, this message translates to:
   /// **'語言與模型'**
   String get languagesAndModels;
+
+  /// No description provided for @conversationQueued.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'等待處理'**
+  String get conversationQueued;
+
+  /// No description provided for @conversationProcessing.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'處理中'**
+  String get conversationProcessing;
+
+  /// No description provided for @conversationRecording.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'錄音中'**
+  String get conversationRecording;
+
+  /// No description provided for @conversationFailed.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'處理失敗'**
+  String get conversationFailed;
+
+  /// No description provided for @preparingExport.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'正在準備音訊匯出…'**
+  String get preparingExport;
+
+  /// No description provided for @exportFailed.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'無法匯出音訊'**
+  String get exportFailed;
+
+  /// No description provided for @modelInUse.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'模型使用中'**
+  String get modelInUse;
+
+  /// No description provided for @conversationSaveFailed.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'無法儲存對話，請重試'**
+  String get conversationSaveFailed;
 }
 
 class _AppLocalizationsDelegate
