@@ -334,18 +334,9 @@ class ConversationTask extends ChangeNotifier {
           await _dataReady!.future;
           continue;
         }
-        final data = ByteData.sublistView(bytes);
-        for (var i = 0; i + 1 < bytes.length; i += 2) {
-          pending.add(data.getInt16(i, Endian.little) / 32768.0);
+        for (final window in pcmWindows(bytes, pending)) {
+          engine.acceptWaveform(window);
         }
-        var consumed = 0;
-        while (pending.length - consumed >= 512) {
-          engine.acceptWaveform(
-            Float32List.fromList(pending.sublist(consumed, consumed + 512)),
-          );
-          consumed += 512;
-        }
-        pending.removeRange(0, consumed);
         await engine.drain();
       }
       if (_disposed) return;

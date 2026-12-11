@@ -418,4 +418,59 @@ void mainSplitTests() {
     expect(splitLongSegment(buildSignal([(20, 0.5)])), isEmpty);
     expect(splitLongSegment(buildSignal([(30, 0.5)])), isEmpty);
   });
+
+  // ── pcmWindows ──
+
+  /// int16-LE samples → PCM16 bytes (little-endian).
+  Uint8List pcm(List<int> samples) {
+    final out = Uint8List(samples.length * 2);
+    final data = ByteData.sublistView(out);
+    for (var i = 0; i < samples.length; i++) {
+      data.setInt16(i * 2, samples[i], Endian.little);
+    }
+    return out;
+  }
+
+  test('pcmWindows: empty chunk yields no windows and no pending', () {
+    final pending = <double>[];
+    expect(pcmWindows(Uint8List(0), pending), isEmpty);
+    expect(pending, isEmpty);
+  });
+
+  test('pcmWindows: a full window is extracted', () {
+    final pending = <double>[];
+    final windows = pcmWindows(pcm(List.filled(512, 100)), pending);
+    expect(windows.length, 1);
+    expect(windows.first.length, 512);
+    expect(windows.first.first, closeTo(100 / 32768, 1e-6));
+    expect(pending, isEmpty);
+  });
+
+  test('pcmWindows: partial window stays pending for the next chunk', () {
+    final pending = <double>[];
+    expect(pcmWindows(pcm(List.filled(1000, 0)), pending).length, 1);
+    expect(pending.length, 488);
+    // 488 + 24 completes exactly one window; the next 24 only accumulate.
+    expect(pcmWindows(pcm(List.filled(24, 0)), pending).length, 1);
+    expect(pending, isEmpty);
+    expect(pcmWindows(pcm(List.filled(24, 0)), pending).length, 0);
+    expect(pending.length, 24);
+  });
+
+  test('pcmWindows: trailing odd byte is dropped', () {
+    final pending = <double>[];
+    final bytes = Uint8List(3); // 1 sample + 1 stray byte
+    ByteData.sublistView(bytes).setInt16(0, 1000, Endian.little);
+    final windows = pcmWindows(bytes, pending);
+    expect(windows, isEmpty);
+    expect(pending.length, 1);
+    expect(pending.first, closeTo(1000 / 32768, 1e-6));
+  });
+
+  test('pcmWindows: chunks smaller than a window accumulate', () {
+    final pending = <double>[];
+    expect(pcmWindows(pcm(List.filled(300, 0)), pending), isEmpty);
+    expect(pcmWindows(pcm(List.filled(300, 0)), pending).length, 1);
+    expect(pending.length, 88);
+  });
 }

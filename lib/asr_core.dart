@@ -129,6 +129,27 @@ sherpa_onnx.VadModelConfig vadConfig(String dir) => sherpa_onnx.VadModelConfig(
       debug: false,
     );
 
+/// Appends int16-LE PCM to [pending] and extracts whole 512-sample windows
+/// (the VAD window size) for the VAD. A trailing odd byte is dropped; the
+/// partial window stays in [pending] for the next chunk.
+List<Float32List> pcmWindows(Uint8List pcm, List<double> pending) {
+  final data = ByteData.sublistView(pcm);
+  for (var i = 0; i + 1 < pcm.length; i += 2) {
+    pending.add(data.getInt16(i, Endian.little) / 32768.0);
+  }
+  const window = 512;
+  final windows = <Float32List>[];
+  var consumed = 0;
+  while (pending.length - consumed >= window) {
+    windows.add(
+      Float32List.fromList(pending.sublist(consumed, consumed + window)),
+    );
+    consumed += window;
+  }
+  if (consumed > 0) pending.removeRange(0, consumed);
+  return windows;
+}
+
 /// Offline punctuation recognizer over a CT-Transformer model [modelFile];
 /// null when the file is missing.
 sherpa_onnx.OfflinePunctuation? punctuationAt(String modelFile) {

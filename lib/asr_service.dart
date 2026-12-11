@@ -879,6 +879,10 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
   void acceptInput(Float32List samples) {
     vad.acceptWaveform(samples);
 
+    // Speech state first — isSpeech consumers (red-dot fallback) must not
+    // wait behind draft decode, which can block this isolate for seconds.
+    req.uiSendPort.send(_SpeechState(vad.isDetected()));
+
     // Force-cut long open speech: after 30s wait for a quiet window (a
     // natural pause — no mid-word split), hard-cut at 35s if none appears.
     if (vad.isDetected()) {
@@ -945,7 +949,6 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
       }
     }
 
-    req.uiSendPort.send(_SpeechState(vad.isDetected()));
     drainSegments();
   }
 

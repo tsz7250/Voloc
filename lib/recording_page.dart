@@ -13,6 +13,7 @@ import 'ios_pcm_recorder.dart';
 import 'conversation_setup.dart' show languageValues, transcriptLanguageLabel;
 import 'l10n/app_localizations.dart';
 import 'settings_page.dart';
+import 'speech_dot_vad.dart';
 import 'ui_common.dart';
 
 /// Live recording page for one conversation. While recording, the transcript
@@ -64,6 +65,11 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   bool _committing = false;
   Future<bool>? _documentCommit;
   StreamSubscription<Uint8List>? _micSub;
+  // Instant speech dot: its own VAD isolate fed straight from the mic,
+  // independent of the recognition pipeline's backlog.
+  SpeechDotVad? _dotVad;
+  StreamSubscription<bool>? _dotSub;
+  bool _speech = false;
   AsrService get _asr => _task.engine;
 
   @override
@@ -220,6 +226,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
         ),
       );
       _micSub = input.listen((data) {
+        _dotVad?.acceptPcm(data);
         try {
           _task.acceptPcm(data);
         } catch (error) {
@@ -230,6 +237,16 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       }, onDone: () {
         if (_recording) unawaited(_stop().catchError(_captureFailed));
       });
+      // Start the red-dot VAD after capture is live — on failure the dot
+      // falls back to the pipeline's (laggy) isSpeech below.
+      _speech = false; // a fresh isolate starts undetected — don't keep red
+      final dot = SpeechDotVad();
+      if (await dot.start(modelsDir: widget.asr.modelsDir)) {
+        _dotVad = dot;
+        _dotSub = dot.speech.listen((s) {
+          if (mounted) setState(() => _speech = s);
+        });
+      }
     } catch (_) {
       _task.stop();
       rethrow;
@@ -275,6 +292,10 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       if (Platform.isIOS) await _iosRecorder.stop();
       await _micSub?.cancel();
       _micSub = null;
+      await _dotSub?.cancel();
+      _dotSub = null;
+      _dotVad?.stop();
+      _dotVad = null;
       if (!Platform.isIOS) await _recorder.stop();
     } finally {
       _watch.stop();
@@ -317,6 +338,9 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   void dispose() {
     _ticker?.cancel();
     _micSub?.cancel();
+    _dotSub?.cancel();
+    _dotVad?.stop();
+    _dotVad = null;
     if (Platform.isIOS) {
       unawaited(_iosRecorder.stop().catchError((Object error) {
         debugPrint('Microphone dispose failed: $error');
@@ -404,7 +428,9 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                       width: 10,
                       height: 10,
                       decoration: BoxDecoration(
-                        color: _asr.isSpeech
+                        // Instant dot VAD when running; pipeline state as
+                        // fallback (its speech updates lag behind decodes).
+                        color: (_dotVad != null ? _speech : _asr.isSpeech)
                             ? Colors.redAccent
                             : Theme.of(context).colorScheme.outline,
                         shape: BoxShape.circle,
