@@ -214,4 +214,46 @@ void main() {
     await waitFor(() => !task.busy);
     expect(tasks.isModelInUse('paraformer-zh'), isFalse);
   });
+
+  test('queued conversations defer pass-2 while the microphone is recording',
+      () async {
+    // Fill both slots so the third stays queued (slot cap).
+    final stopped = <ConversationTask>[];
+    for (var i = 0; i < 2; i++) {
+      final task = tasks.open();
+      await task.start();
+      task.acceptPcm(Uint8List(1024));
+      task.stop();
+      stopped.add(task);
+    }
+    settings.language = 'zh';
+    settings.script = 'simplified';
+    final third = tasks.open();
+    await third.start();
+    third.acceptPcm(Uint8List(1024));
+    third.stop();
+    await waitFor(() => engines[0].flushes == 1 && engines[1].flushes == 1);
+    expect(third.status, ConversationStatus.queued);
+
+    // A new recording takes the next free slot; the queued task must wait
+    // for the mic to stop instead of racing the recording for CPU.
+    final rec = tasks.open();
+    await rec.start();
+    rec.acceptPcm(Uint8List(1024));
+    engines[0].finish.complete();
+    await waitFor(() => engines[3].initializations == 1);
+    expect(third.status, ConversationStatus.queued);
+    expect(engines[2].initializations, 0);
+
+    rec.stop();
+    engines[3].finish.complete();
+    await waitFor(() => engines[2].flushes == 1);
+    engines[2].emit('third', start: 0);
+    engines[2].finish.complete();
+    // Quiesce every task so the temp dir is unlocked at teardown.
+    engines[1].finish.complete();
+    await waitFor(() =>
+        !third.busy && !rec.busy && stopped.every((task) => !task.busy));
+    expect(File(third.path!).readAsStringSync(), 'third');
+  });
 }

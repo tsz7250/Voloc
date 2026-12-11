@@ -296,6 +296,8 @@ void main() {
     final cfg = draftConfig(tmp.path, language: 'zh').online!;
     expect(cfg.model.transducer.encoder, contains('draft-zh-2025'));
     expect(cfg.model.modelType, 'zipformer2');
+    // Power: the streaming draft runs on one core (see draftConfigFor).
+    expect(cfg.model.numThreads, 1);
     expect(cfg.blankPenalty, 0.0);
   });
 
@@ -304,6 +306,20 @@ void main() {
     final cfg = draftConfig(tmp.path, language: 'en').online!;
     expect(cfg.model.transducer.encoder, contains('draft-en-xasr'));
     expect(cfg.blankPenalty, 1.5);
+  });
+
+  test('draftConfigFor: online-paraformer branch is single-threaded too', () {
+    const m = DedicatedModel(
+      id: 'draft-para-x',
+      language: 'zh',
+      kind: 'online-paraformer',
+      label: 'paraformer draft',
+      note: '',
+      files: [],
+    );
+    final cfg = draftConfigFor(m, tmp.path).online!;
+    expect(cfg.model.paraformer.encoder, contains('draft-para-x'));
+    expect(cfg.model.numThreads, 1);
   });
 
   test('draftConfig: yue re-decodes the final WSYue model (offline shape)',
@@ -330,6 +346,16 @@ void main() {
     // Near the segment tail pass 2 takes over — stop re-decoding.
     expect(draftRedecodeDue(10, 0, 28), isFalse);
     expect(draftRedecodeDue(10, 0, 27.9), isTrue);
+  });
+
+  test('draftFeedDue: feeds speech, the flip chunk, and a 1s tail only', () {
+    expect(draftFeedDue(true, 0, 2600), isTrue);
+    // The VAD flip chunk can still carry the final words — it feeds.
+    expect(draftFeedDue(false, 0, 2600), isTrue);
+    expect(draftFeedDue(false, 13000, 2600), isTrue);
+    // Past 1s of silence the gate closes — silence decodes nothing.
+    expect(draftFeedDue(false, 15600, 2600), isFalse);
+    expect(draftFeedDue(false, 40000, 2600), isFalse);
   });
 
   test('incomplete draft download yields no draft', () {

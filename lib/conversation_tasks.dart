@@ -77,9 +77,14 @@ class ConversationTasks extends ChangeNotifier {
 
   void _schedule() {
     if (_disposed) return;
+    // Recording owns the CPU: while the mic is live, pass-2 of other
+    // conversations waits — queued ones resume when the recording task's
+    // _run completes (its whenComplete re-enters _schedule).
+    final recording = _tasks.any((task) => task._recording);
     for (final task in List.of(_tasks)) {
       if (_running >= 2) break;
       if (task.status != ConversationStatus.queued || task._running) continue;
+      if (recording && !task._recording) continue;
       _running++;
       task._running = true;
       unawaited(

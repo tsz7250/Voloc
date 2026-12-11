@@ -800,6 +800,10 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
   var segBufSamples = 0;
   var segNewSecs = 0.0;
   var lastDecodeWallSecs = 0.0;
+  // Silence samples since VAD last saw speech — drives the streaming draft's
+  // power gate (draftFeedDue): decoding stops kDraftTailSamples past the
+  // flip chunk and stays idle until speech reopens.
+  var draftTailSilence = 0;
 
   /// Drop the offline re-decode buffer (segment ended / reset / disabled /
   /// language switched).
@@ -819,6 +823,22 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
     }
     lastDraftSent = '';
     req.uiSendPort.send(_DraftText(''));
+  }
+
+  /// Decode every frame the streaming draft has buffered and push new text.
+  /// Cheap no-op when nothing is ready.
+  void drainDraft() {
+    final r = draftRecognizer;
+    final s = draftStream;
+    if (r == null || s == null) return;
+    while (r.isReady(s)) {
+      r.decode(s);
+    }
+    final draftText = r.getResult(s).text;
+    if (draftText != lastDraftSent) {
+      lastDraftSent = draftText;
+      req.uiSendPort.send(_DraftText(draftText));
+    }
   }
 
   void drainSegments() {
@@ -912,14 +932,15 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
       final r = draftRecognizer;
       final s = draftStream;
       if (draftEnabled && r != null && s != null) {
-        s.acceptWaveform(samples: samples, sampleRate: 16000);
-        while (r.isReady(s)) {
-          r.decode(s);
-        }
-        final draftText = r.getResult(s).text;
-        if (draftText != lastDraftSent) {
-          lastDraftSent = draftText;
-          req.uiSendPort.send(_DraftText(draftText));
+        // Power gate: feed only while speech is open or within the tail
+        // window after it — silence between sentences decodes nothing. The
+        // settle drain flushes frames still waiting for right-context.
+        final detected = vad.isDetected();
+        final feed = draftFeedDue(detected, draftTailSilence, samples.length);
+        draftTailSilence = detected ? 0 : draftTailSilence + samples.length;
+        if (feed) {
+          s.acceptWaveform(samples: samples, sampleRate: 16000);
+          drainDraft();
         }
       }
     }
@@ -931,6 +952,10 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
   void flushInput() {
     vad.flush();
     openSamples = 0;
+    // Recording ended — drain the recognizer's buffered frames so its state
+    // settles; the preview text itself is cleared by the segment-end reset
+    // below (the finals take over).
+    drainDraft();
     drainSegments();
   }
 
@@ -948,6 +973,7 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
       if (message is _Reset) {
         vad.reset();
         openSamples = 0;
+        draftTailSilence = 0;
         draftStream?.free();
         draftStream = draftRecognizer?.createStream();
         clearSegBuf();
@@ -980,6 +1006,7 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
           // would take the online branch now that draftOffline is null and
           // leave stale yue audio in the buffer.
           clearSegBuf();
+          draftTailSilence = 0;
           lastDraftSent = '';
           req.uiSendPort.send(_DraftText(''));
         }

@@ -566,6 +566,11 @@ DraftPair draftConfig(String dir, {String language = 'zh'}) {
 /// Config for a downloaded draft [m] — streaming recognizers (zh/en) use the
 /// online shape; the yue re-decode draft reuses the pass-2 WSYue files, so
 /// its config shape is the offline one.
+///
+/// numThreads 1: the int8 streaming draft outruns realtime on a single core,
+/// and the power gate confines its decoding to speech plus the tail window —
+/// a second thread doubles that power draw for no preview gain.
+/// shortcut: low-end phones may fall behind; if previews lag, revert to 2.
 DraftPair draftConfigFor(DedicatedModel m, String dir) {
   if (m.kind == 'wenet-ctc-redecode') {
     return (
@@ -582,7 +587,7 @@ DraftPair draftConfigFor(DedicatedModel m, String dir) {
           decoder: p.join(dir, m.id, 'decoder.int8.onnx'),
         ),
         tokens: p.join(dir, m.id, 'tokens.txt'),
-        numThreads: 2,
+        numThreads: 1,
       ),
       blankPenalty: m.blankPenalty,
     );
@@ -596,7 +601,7 @@ DraftPair draftConfigFor(DedicatedModel m, String dir) {
         ),
         tokens: p.join(dir, m.id, 'tokens.txt'),
         modelType: 'zipformer2',
-        numThreads: 2,
+        numThreads: 1,
       ),
       blankPenalty: m.blankPenalty,
     );
@@ -622,6 +627,20 @@ bool draftRedecodeDue(
   }
   return newSecs >= kDraftRedecodeMinGapSecs &&
       newSecs >= kDraftRedecodePacing * lastWallSecs;
+}
+
+/// Power: the streaming draft decodes only while speech is open, plus this
+/// much silence after it closes — the VAD flip chunk can still carry the
+/// final words, and the streaming model needs right-context to flush them.
+/// Silence between sentences feeds and decodes nothing.
+const int kDraftTailSamples = 16000; // 1 s
+
+/// Whether the streaming draft should consume this chunk: [detected] is the
+/// VAD state, [silenceBefore] the silence accumulated since it last saw
+/// speech, [chunkSamples] the current chunk's length.
+bool draftFeedDue(bool detected, int silenceBefore, int chunkSamples) {
+  if (detected) return true;
+  return silenceBefore + chunkSamples <= kDraftTailSamples;
 }
 
 /// Offline recognizer config for a downloaded model of [kind] in [dir].
