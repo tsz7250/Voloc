@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' show sqrt;
 
@@ -169,6 +170,14 @@ class AsrService extends ChangeNotifier {
       final modelsDir = this.modelsDir ?? await prepareModels();
       if (_disposed) return;
       this.modelsDir = modelsDir;
+      // The yue draft no longer ships its own model (pass 1 re-decodes the
+      // final WSYue files) — drop the retired trilingual download from old
+      // installs; drafts have no settings UI, so code must clean it up.
+      try {
+        Directory('$modelsDir/draft-yue-para').deleteSync(recursive: true);
+      } catch (_) {
+        // Absent on new installs — nothing to clean.
+      }
       if (!sessionWorker) unawaited(_tracker.ensureStarted());
 
       _asrReceivePort = ReceivePort();
@@ -748,7 +757,7 @@ double rms(Float32List samples) {
 const double kForceCutRms = 0.01;
 const int kMaxSegmentForceCutSeconds = 35;
 
-// ── VAD isolate: Silero VAD + draft (streaming zipformer) ──
+// ── VAD isolate: Silero VAD + draft (online streaming / offline re-decode) ──
 
 Future<void> _vadIsolateEntry(_VadInitRequest req) async {
   await sherpa_onnx.initBindingsAsync();
@@ -757,13 +766,22 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
     config: vadConfig(req.modelsDir),
     bufferSizeInSeconds: 300,
   );
-  // Non-final: rebuilt when the draft upgrade installs or the session
-  // language changes (per-language draft model). Null while no draft model
-  // is on disk — pass 1 simply emits nothing until the download lands.
-  var draftRecognizer = req.draftEnabled
-      ? sherpa_onnx.OnlineRecognizer(
-          draftConfig(req.modelsDir, language: req.draftLanguage)!,
-        )
+  // Draft pass 1, two modes per language — non-final: rebuilt when the draft
+  // upgrade installs or the session language changes. Null while no draft
+  // model is on disk — pass 1 simply emits nothing until then.
+  //  - online (zh/en): streaming recognizer, decode-while-ready per chunk.
+  //  - offline re-decode (yue): the final WSYue model re-decodes the open
+  //    segment's prefix whenever draftRedecodeDue fires — no usable
+  //    streaming Cantonese model exists (trilingual paraformer measured
+  //    CER ~39% on our harness, ~2× worse than re-decoding WSYue).
+  final draftCfg = req.draftEnabled
+      ? draftConfig(req.modelsDir, language: req.draftLanguage)
+      : (online: null, offline: null);
+  var draftRecognizer = draftCfg.online != null
+      ? sherpa_onnx.OnlineRecognizer(draftCfg.online!)
+      : null;
+  var draftOffline = draftCfg.offline != null
+      ? sherpa_onnx.OfflineRecognizer(draftCfg.offline!)
       : null;
   var draftLanguage = req.draftLanguage;
   var draftStream = draftRecognizer?.createStream();
@@ -776,6 +794,32 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
   var lastDraftSent = '';
   // Samples fed while speech is open — drives the ~30s force cut below.
   var openSamples = 0;
+  // Offline re-decode state: chunks of the open segment, fresh audio since
+  // the last re-decode, and its wall time (paces the next one).
+  final segChunks = <Float32List>[];
+  var segBufSamples = 0;
+  var segNewSecs = 0.0;
+  var lastDecodeWallSecs = 0.0;
+
+  /// Drop the offline re-decode buffer (segment ended / reset / disabled /
+  /// language switched).
+  void clearSegBuf() {
+    segChunks.clear();
+    segBufSamples = 0;
+    segNewSecs = 0;
+    lastDecodeWallSecs = 0;
+  }
+
+  /// New segment / disabled draft / reset — clear both draft modes.
+  void resetDraftPreview() {
+    if (draftOffline != null) {
+      clearSegBuf();
+    } else {
+      draftRecognizer?.reset(draftStream!);
+    }
+    lastDraftSent = '';
+    req.uiSendPort.send(_DraftText(''));
+  }
 
   void drainSegments() {
     while (!vad.isEmpty()) {
@@ -800,9 +844,7 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
       }
       vad.pop();
       // Draft belongs to the finished segment — start fresh.
-      draftRecognizer?.reset(draftStream!);
-      lastDraftSent = '';
-      req.uiSendPort.send(_DraftText(''));
+      resetDraftPreview();
     }
   }
 
@@ -831,17 +873,54 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
     }
 
     // Pass 1: update the live draft (only while a draft model is loaded).
-    final r = draftRecognizer;
-    final s = draftStream;
-    if (draftEnabled && r != null && s != null) {
-      s.acceptWaveform(samples: samples, sampleRate: 16000);
-      while (r.isReady(s)) {
-        r.decode(s);
+    final dec = draftOffline;
+    if (draftEnabled && dec != null) {
+      // Offline re-decode mode (yue): accumulate the open segment, decode its
+      // whole prefix whenever the pacing rule fires. Short prefixes decode
+      // in well under a second — the preview is near-continuous early on and
+      // paces itself as the segment grows.
+      if (vad.isDetected()) {
+        segChunks.add(samples);
+        segBufSamples += samples.length;
+        segNewSecs += samples.length / 16000;
+        if (draftRedecodeDue(
+            segNewSecs, lastDecodeWallSecs, segBufSamples / 16000)) {
+          final buf = Float32List(segBufSamples);
+          var pos = 0;
+          for (final c in segChunks) {
+            buf.setAll(pos, c);
+            pos += c.length;
+          }
+          final sw = Stopwatch()..start();
+          final stream = dec.createStream();
+          stream.acceptWaveform(samples: buf, sampleRate: 16000);
+          dec.decode(stream);
+          final text = dec.getResult(stream).text;
+          stream.free();
+          lastDecodeWallSecs = sw.elapsedMicroseconds / 1e6;
+          segNewSecs = 0;
+          if (text != lastDraftSent) {
+            lastDraftSent = text;
+            req.uiSendPort.send(_DraftText(text));
+          }
+        }
+      } else {
+        // No open segment — nothing to preview.
+        clearSegBuf();
       }
-      final draftText = r.getResult(s).text;
-      if (draftText != lastDraftSent) {
-        lastDraftSent = draftText;
-        req.uiSendPort.send(_DraftText(draftText));
+    } else {
+      final r = draftRecognizer;
+      final s = draftStream;
+      if (draftEnabled && r != null && s != null) {
+        s.acceptWaveform(samples: samples, sampleRate: 16000);
+        while (r.isReady(s)) {
+          r.decode(s);
+        }
+        final draftText = r.getResult(s).text;
+        if (draftText != lastDraftSent) {
+          lastDraftSent = draftText;
+          req.uiSendPort.send(_DraftText(draftText));
+        }
       }
     }
 
@@ -860,6 +939,7 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
       if (message is _Shutdown) {
         draftStream?.free();
         draftRecognizer?.free();
+        draftOffline?.free();
         vad.free();
         req.uiSendPort.send(_WorkerBarrier(message.id));
         receivePort.close();
@@ -870,6 +950,7 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
         openSamples = 0;
         draftStream?.free();
         draftStream = draftRecognizer?.createStream();
+        clearSegBuf();
         // segmentIndex is never reset — indices stay monotonic so the UI can
         // drop stale results from before the reset.
         req.uiSendPort.send(_ResetDone());
@@ -891,24 +972,34 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
           draftLanguage = lang;
           draftStream?.free();
           draftRecognizer?.free();
+          draftOffline?.free();
           draftRecognizer = null;
           draftStream = null;
+          draftOffline = null;
+          // Seg-state must clear unconditionally here — resetDraftPreview
+          // would take the online branch now that draftOffline is null and
+          // leave stale yue audio in the buffer.
+          clearSegBuf();
           lastDraftSent = '';
           req.uiSendPort.send(_DraftText(''));
         }
         final cfg = draftConfig(req.modelsDir, language: draftLanguage);
-        if (draftRecognizer == null && cfg != null) {
+        if (draftRecognizer == null &&
+            draftOffline == null &&
+            (cfg.online != null || cfg.offline != null)) {
           // Build when the upgrade for [draftLanguage] is on disk — covers
           // the first install and the post-download hot-swap.
-          draftRecognizer = sherpa_onnx.OnlineRecognizer(cfg);
-          draftStream = draftRecognizer!.createStream();
+          if (cfg.online != null) {
+            draftRecognizer = sherpa_onnx.OnlineRecognizer(cfg.online!);
+            draftStream = draftRecognizer!.createStream();
+          } else {
+            draftOffline = sherpa_onnx.OfflineRecognizer(cfg.offline!);
+          }
           lastDraftSent = '';
           req.uiSendPort.send(_DraftText(''));
         }
-        if (!draftEnabled || draftRecognizer == null) {
-          draftRecognizer?.reset(draftStream!);
-          lastDraftSent = '';
-          req.uiSendPort.send(_DraftText(''));
+        if (!draftEnabled || (draftRecognizer == null && draftOffline == null)) {
+          resetDraftPreview();
         }
         return;
       }

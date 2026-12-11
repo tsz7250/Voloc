@@ -3,7 +3,7 @@
 //
 // 用法（repo 根目錄執行）：
 //   dart run scripts/transcribe.dart <wav> [--lang auto|zh|en|ja|ko|yue]
-//                                        [--model <dir> --kind sensevoice|paraformer|fireRedAsr|whisper|transducer|wenet-ctc|moonshine2]
+//                                        [--model <dir> --kind sensevoice|paraformer|fireRedAsr|whisper|transducer|wenet-ctc|moonshine2|cohere]
 //                                        [--tokens <path>]
 //                                        [--punct <model.onnx>]
 //                                        [--dpdfnet <models-directory>] (pass 2 only, 12 dB)
@@ -37,6 +37,7 @@ Future<void> main(List<String> args) async {
   String? modelDir;
   var kind = 'sensevoice';
   var useVad = false;
+  var mergeShort = false;
   String? tokens;
   String? punctPath;
   String? dpdfnetDir;
@@ -52,6 +53,8 @@ Future<void> main(List<String> args) async {
         kind = args[++i];
       case '--vad':
         useVad = true;
+      case '--merge-short':
+        mergeShort = true;
       case '--tokens':
         tokens = args[++i];
       case '--punct':
@@ -66,6 +69,10 @@ Future<void> main(List<String> args) async {
   }
   if (wavPath == null) {
     stderr.writeln('usage: dart run scripts/transcribe.dart <wav> [options]');
+    exit(2);
+  }
+  if (kind == 'cohere' && lang == 'auto') {
+    stderr.writeln('cohere 需要 --lang（14 語言代碼之一，不支援 auto，也不支援 yue）');
     exit(2);
   }
   final wave = sherpa_onnx.readWave(wavPath);
@@ -86,7 +93,8 @@ Future<void> main(List<String> args) async {
 
   final cfg = modelDir == null
       ? _senseVoiceConfig('assets/models', lang)
-      : _dedicatedConfig(modelDir, kind, tokens ?? p.join(modelDir, 'tokens.txt'));
+      : _dedicatedConfig(modelDir, kind, tokens ?? p.join(modelDir, 'tokens.txt'),
+          lang);
 
   final sw = Stopwatch()..start();
   final recognizer = sherpa_onnx.OfflineRecognizer(cfg);
@@ -168,28 +176,43 @@ Future<void> main(List<String> args) async {
       bufferSizeInSeconds: 120,
     );
     final parts = StringBuffer();
+    void decodeSegment(Float32List samples) {
+      final cuts = splitLongSegment(samples);
+      final bounds =
+          cuts.isEmpty ? [samples.length] : [...cuts, samples.length];
+      var from = 0;
+      final segText = StringBuffer();
+      for (final to in bounds) {
+        final piece = Float32List.sublistView(samples, from, to);
+        from = to;
+        segments++;
+        speechSecs += piece.length / 16000;
+        final t = decodePiece(piece);
+        if (t.isNotEmpty) {
+          if (segText.isNotEmpty) segText.write(' ');
+          segText.write(t);
+        }
+      }
+      if (segText.isNotEmpty) parts.writeln(segText);
+    }
+
+    // Cohere Nano 這類模型在 <4s 短片段上會漏內容（官方建議合併短段）—
+    // 預設不合併（與 app 行為相同），--merge-short 時合併相鄰 VAD 段。
+    final pending = <double>[];
     void drain() {
       while (!vad.isEmpty()) {
         final seg = vad.front();
         vad.pop();
-        final cuts = splitLongSegment(seg.samples);
-        final bounds = cuts.isEmpty
-            ? [seg.samples.length]
-            : [...cuts, seg.samples.length];
-        var from = 0;
-        final segText = StringBuffer();
-        for (final to in bounds) {
-          final piece = Float32List.sublistView(seg.samples, from, to);
-          from = to;
-          segments++;
-          speechSecs += piece.length / 16000;
-          final t = decodePiece(piece);
-          if (t.isNotEmpty) {
-            if (segText.isNotEmpty) segText.write(' ');
-            segText.write(t);
+        if (mergeShort) {
+          pending.addAll(seg.samples);
+          if (pending.length >= 4 * 16000) {
+            final merged = Float32List.fromList(pending);
+            pending.clear();
+            decodeSegment(merged);
           }
+        } else {
+          decodeSegment(seg.samples);
         }
-        if (segText.isNotEmpty) parts.writeln(segText);
       }
     }
 
@@ -218,6 +241,9 @@ Future<void> main(List<String> args) async {
     }
     vad.flush();
     drain();
+    if (mergeShort && pending.isNotEmpty) {
+      decodeSegment(Float32List.fromList(pending));
+    }
     vad.free();
     text = parts.toString().trim();
   } else {
@@ -270,7 +296,7 @@ sherpa_onnx.OfflineRecognizerConfig _senseVoiceConfig(
 }
 
 sherpa_onnx.OfflineRecognizerConfig _dedicatedConfig(
-    String dir, String kind, String tokensPath) {
+    String dir, String kind, String tokensPath, String lang) {
   switch (kind) {
     case 'fireRedAsr':
       return sherpa_onnx.OfflineRecognizerConfig(
@@ -298,7 +324,7 @@ sherpa_onnx.OfflineRecognizerConfig _dedicatedConfig(
     default:
       // 其餘 kind 與 app 共用組態（asr_core.dart）。
       try {
-        return offlineConfigFor(kind, dir, tokens: tokensPath);
+        return offlineConfigFor(kind, dir, tokens: tokensPath, language: lang);
       } on UnsupportedError {
         stderr.writeln('未知 kind: $kind');
         exit(2);

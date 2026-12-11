@@ -121,7 +121,7 @@ abstract class AppLocalizations {
   /// No description provided for @modelNameParakeetV2.
   ///
   /// In zh_Hant, this message translates to:
-  /// **'Parakeet TDT v2'**
+  /// **'Parakeet TDT Ultra'**
   String get modelNameParakeetV2;
 
   /// No description provided for @modelNameMoonshineV2En.
@@ -147,12 +147,6 @@ abstract class AppLocalizations {
   /// In zh_Hant, this message translates to:
   /// **'草稿 X-ASR'**
   String get modelNameDraftEn;
-
-  /// No description provided for @modelNameDraftYue.
-  ///
-  /// In zh_Hant, this message translates to:
-  /// **'草稿 Paraformer 粵語'**
-  String get modelNameDraftYue;
 
   /// No description provided for @punctShort.
   ///

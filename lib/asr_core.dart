@@ -244,6 +244,30 @@ const DedicatedModel punctModel = DedicatedModel(
   files: [punctFile],
 );
 
+/// WSYue final model — shared by pass 2 (dedicated list) and the yue draft
+/// (pass 1 re-decodes the open segment with it; see draftModels).
+const wenetYueFiles = <DownloadFile>[
+  DownloadFile(
+      'wenet-yue',
+      'model.int8.onnx',
+      '${_hfBase}csukuangfj/sherpa-onnx-wenetspeech-yue-u2pp-conformer-ctc-zh-en-cantonese-int8-2025-09-10/resolve/main/model.int8.onnx',
+      134698500),
+  DownloadFile(
+      'wenet-yue',
+      'tokens.txt',
+      '${_hfBase}csukuangfj/sherpa-onnx-wenetspeech-yue-u2pp-conformer-ctc-zh-en-cantonese-int8-2025-09-10/resolve/main/tokens.txt',
+      85361),
+];
+
+const DedicatedModel wenetYue = DedicatedModel(
+  id: 'wenet-yue',
+  language: 'yue',
+  kind: 'wenet-ctc',
+  label: 'WSYue Conformer',
+  note: '最高準確・yue 專門訓練',
+  files: wenetYueFiles,
+);
+
 const List<DedicatedModel> dedicatedModels = [
   DedicatedModel(
     id: 'paraformer-zh',
@@ -284,52 +308,34 @@ const List<DedicatedModel> dedicatedModels = [
           484219776),
     ],
   ),
-  DedicatedModel(
-    id: 'wenet-yue',
-    language: 'yue',
-    kind: 'wenet-ctc',
-    label: 'WSYue Conformer',
-    note: '最高準確・yue 專門訓練',
-    files: [
-      DownloadFile(
-          'wenet-yue',
-          'model.int8.onnx',
-          '${_hfBase}csukuangfj/sherpa-onnx-wenetspeech-yue-u2pp-conformer-ctc-zh-en-cantonese-int8-2025-09-10/resolve/main/model.int8.onnx',
-          134698500),
-      DownloadFile(
-          'wenet-yue',
-          'tokens.txt',
-          '${_hfBase}csukuangfj/sherpa-onnx-wenetspeech-yue-u2pp-conformer-ctc-zh-en-cantonese-int8-2025-09-10/resolve/main/tokens.txt',
-          85361),
-    ],
-  ),
+  wenetYue,
   DedicatedModel(
     id: 'parakeet-v2',
     language: 'en',
     kind: 'transducer',
-    label: 'Parakeet TDT v2',
+    label: 'Parakeet TDT Ultra',
     note: '最高準確・較大',
     files: [
       DownloadFile(
           'parakeet-v2',
           'encoder.int8.onnx',
-          '${_hf}nemo-parakeet-tdt-0.6b-v2-int8/resolve/main/encoder.int8.onnx',
-          652184296),
+          '${_hf}nemo-parakeet-tdt-0.6b-ultra-int8/resolve/main/encoder.int8.onnx',
+          652282345),
       DownloadFile(
           'parakeet-v2',
           'decoder.int8.onnx',
-          '${_hf}nemo-parakeet-tdt-0.6b-v2-int8/resolve/main/decoder.int8.onnx',
-          7257753),
+          '${_hf}nemo-parakeet-tdt-0.6b-ultra-int8/resolve/main/decoder.int8.onnx',
+          11845274),
       DownloadFile(
           'parakeet-v2',
           'joiner.int8.onnx',
-          '${_hf}nemo-parakeet-tdt-0.6b-v2-int8/resolve/main/joiner.int8.onnx',
-          1739080),
+          '${_hf}nemo-parakeet-tdt-0.6b-ultra-int8/resolve/main/joiner.int8.onnx',
+          6355277),
       DownloadFile(
           'parakeet-v2',
           'tokens.txt',
-          '${_hf}nemo-parakeet-tdt-0.6b-v2-int8/resolve/main/tokens.txt',
-          9384),
+          '${_hf}nemo-parakeet-tdt-0.6b-ultra-int8/resolve/main/tokens.txt',
+          93939),
     ],
   ),
   DedicatedModel(
@@ -471,35 +477,23 @@ const DedicatedModel draftEnXasr = DedicatedModel(
   ],
 );
 
-const DedicatedModel draftYuePara = DedicatedModel(
-  id: 'draft-yue-para',
+/// yue has no usable streaming model — the only Cantonese-capable sherpa
+/// streaming model measured CER ~39% on our harness. Pass 1 re-decodes the
+/// open segment with the final WSYue model instead: same id and files as the
+/// pass-2 entry (no extra download; draftRedecodeDue paces the refresh).
+const DedicatedModel draftYueWsyue = DedicatedModel(
+  id: 'wenet-yue',
   language: 'yue',
-  kind: 'online-paraformer',
-  label: '草稿 Paraformer 粵語',
+  kind: 'wenet-ctc-redecode',
+  label: 'WSYue Conformer',
   note: '',
-  files: [
-    DownloadFile(
-        'draft-yue-para',
-        'encoder.int8.onnx',
-        '${_hfBase}csukuangfj/sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en/resolve/main/encoder.int8.onnx',
-        166362800),
-    DownloadFile(
-        'draft-yue-para',
-        'decoder.int8.onnx',
-        '${_hfBase}csukuangfj/sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en/resolve/main/decoder.int8.onnx',
-        72062549),
-    DownloadFile(
-        'draft-yue-para',
-        'tokens.txt',
-        '${_hfBase}csukuangfj/sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en/resolve/main/tokens.txt',
-        81289),
-  ],
+  files: wenetYueFiles,
 );
 
 const List<DedicatedModel> draftModels = [
   draftZh2025,
   draftEnXasr,
-  draftYuePara
+  draftYueWsyue
 ];
 
 /// The draft upgrade for [language] — null when none exists.
@@ -551,23 +545,37 @@ List<DedicatedModel> onboardingTargets(
   return out;
 }
 
-/// Pass 1 (draft): the per-language downloaded upgrade. Null when the
-/// upgrade is not on disk — the engine runs without live partials until the
-/// background download lands (there is no bundled streaming model).
-sherpa_onnx.OnlineRecognizerConfig? draftConfig(String dir,
-    {String language = 'zh'}) {
+/// Pass 1 (draft) configs — [online] for streaming models (zh/en), [offline]
+/// for the yue re-decode (the final WSYue model re-decodes the open segment;
+/// see draftRedecodeDue). Both null when the upgrade is not on disk — the
+/// engine runs without live partials until the download lands (there is no
+/// bundled streaming model).
+typedef DraftPair = ({
+  sherpa_onnx.OnlineRecognizerConfig? online,
+  sherpa_onnx.OfflineRecognizerConfig? offline,
+});
+
+DraftPair draftConfig(String dir, {String language = 'zh'}) {
   final m = draftModelFor(language);
-  if (m == null || !m.isDownloaded(dir)) return null;
+  if (m == null || !m.isDownloaded(dir)) {
+    return (online: null, offline: null);
+  }
   return draftConfigFor(m, dir);
 }
 
-/// Pass 1 (draft) online recognizer config for a downloaded draft [m] —
-/// streaming Paraformer (yue) uses a different config shape than the
-/// zipformer transducers.
-sherpa_onnx.OnlineRecognizerConfig draftConfigFor(
-    DedicatedModel m, String dir) {
+/// Config for a downloaded draft [m] — streaming recognizers (zh/en) use the
+/// online shape; the yue re-decode draft reuses the pass-2 WSYue files, so
+/// its config shape is the offline one.
+DraftPair draftConfigFor(DedicatedModel m, String dir) {
+  if (m.kind == 'wenet-ctc-redecode') {
+    return (
+      online: null,
+      offline: offlineConfigFor('wenet-ctc', p.join(dir, m.id)),
+    );
+  }
+  final sherpa_onnx.OnlineRecognizerConfig online;
   if (m.kind == 'online-paraformer') {
-    return sherpa_onnx.OnlineRecognizerConfig(
+    online = sherpa_onnx.OnlineRecognizerConfig(
       model: sherpa_onnx.OnlineModelConfig(
         paraformer: sherpa_onnx.OnlineParaformerModelConfig(
           encoder: p.join(dir, m.id, 'encoder.int8.onnx'),
@@ -578,29 +586,52 @@ sherpa_onnx.OnlineRecognizerConfig draftConfigFor(
       ),
       blankPenalty: m.blankPenalty,
     );
-  }
-  return sherpa_onnx.OnlineRecognizerConfig(
-    model: sherpa_onnx.OnlineModelConfig(
-      transducer: sherpa_onnx.OnlineTransducerModelConfig(
-        encoder: p.join(dir, m.id, 'encoder.int8.onnx'),
-        decoder: p.join(dir, m.id, 'decoder.onnx'),
-        joiner: p.join(dir, m.id, 'joiner.int8.onnx'),
+  } else {
+    online = sherpa_onnx.OnlineRecognizerConfig(
+      model: sherpa_onnx.OnlineModelConfig(
+        transducer: sherpa_onnx.OnlineTransducerModelConfig(
+          encoder: p.join(dir, m.id, 'encoder.int8.onnx'),
+          decoder: p.join(dir, m.id, 'decoder.onnx'),
+          joiner: p.join(dir, m.id, 'joiner.int8.onnx'),
+        ),
+        tokens: p.join(dir, m.id, 'tokens.txt'),
+        modelType: 'zipformer2',
+        numThreads: 2,
       ),
-      tokens: p.join(dir, m.id, 'tokens.txt'),
-      modelType: 'zipformer2',
-      numThreads: 2,
-    ),
-    blankPenalty: m.blankPenalty,
-  );
+      blankPenalty: m.blankPenalty,
+    );
+  }
+  return (online: online, offline: null);
+}
+
+/// Self-pacing refresh rule for the offline re-decode draft (yue): wait for
+/// [newSecs] of fresh audio — at least [kDraftRedecodeMinGapSecs] for
+/// responsiveness, stretched by the previous decode's wall time (a slow
+/// device gets sparser updates; [kDraftRedecodePacing] keeps decode duty
+/// under ~45%) — and skip near the segment tail (the last
+/// [kDraftRedecodeTailSkipSecs]) where pass 2 is about to re-decode the
+/// whole segment anyway.
+const double kDraftRedecodeMinGapSecs = 1.0;
+const double kDraftRedecodePacing = 1.2;
+const double kDraftRedecodeTailSkipSecs = 2.0;
+
+bool draftRedecodeDue(
+    double newSecs, double lastWallSecs, double prefixSecs) {
+  if (prefixSecs >= kMaxSegmentSeconds - kDraftRedecodeTailSkipSecs) {
+    return false;
+  }
+  return newSecs >= kDraftRedecodeMinGapSecs &&
+      newSecs >= kDraftRedecodePacing * lastWallSecs;
 }
 
 /// Offline recognizer config for a downloaded model of [kind] in [dir].
 /// The shape per kind must match the model's on-disk layout exactly
 /// (file names, modelType) — see [DedicatedModel.files]. [tokens] overrides
 /// the default tokens.txt (script-side custom exports); Whisper always uses
-/// its own base.en-tokens.txt.
+/// its own base.en-tokens.txt. [language] is only used by the cohere kind
+/// (mandatory, one of its 14 codes; no auto-detect, no yue).
 sherpa_onnx.OfflineRecognizerConfig offlineConfigFor(String kind, String dir,
-    {String? tokens}) {
+    {String? tokens, String language = 'zh'}) {
   switch (kind) {
     case 'paraformer':
       return sherpa_onnx.OfflineRecognizerConfig(
@@ -655,6 +686,39 @@ sherpa_onnx.OfflineRecognizerConfig offlineConfigFor(String kind, String dir,
           numThreads: 2,
         ),
       );
+    case 'cohere': // Cohere Transcribe 2 Nano — 社群 int4 sherpa export
+      // (Norixp/choppli-cohere-transcribe-2-nano-sherpa, 35s 上限由呼叫端切)
+      return sherpa_onnx.OfflineRecognizerConfig(
+        model: sherpa_onnx.OfflineModelConfig(
+          cohereTranscribe: sherpa_onnx.OfflineCohereTranscribeModelConfig(
+            encoder: p.join(dir, 'encoder.onnx'),
+            decoder: p.join(dir, 'decoder.onnx'),
+            language: language,
+          ),
+          tokens: tokens ?? p.join(dir, 'tokens.txt'),
+          numThreads: 2,
+        ),
+      );
+    case 'qwen3-asr': // Qwen3-ASR 0.6B int8(csukuangfj2 export)— LLM 解碼,
+      // 自帶標點;30s 段的音訊+輸出 token 逼近 512,放寬上限防截尾。
+      return sherpa_onnx.OfflineRecognizerConfig(
+        model: sherpa_onnx.OfflineModelConfig(
+          qwen3Asr: sherpa_onnx.OfflineQwen3AsrModelConfig(
+            convFrontend: p.join(dir, 'conv_frontend.onnx'),
+            encoder: p.join(dir, 'encoder.int8.onnx'),
+            decoder: p.join(dir, 'decoder.int8.onnx'),
+            tokenizer: p.join(dir, 'tokenizer'),
+            maxTotalLen: 1024,
+            maxNewTokens: 448,
+          ),
+          // 詞表在 tokenizer/ 目錄,ModelConfig.tokens 必填故給空字串。
+          tokens: '',
+          numThreads: 2,
+        ),
+      );
+    // whisper-large-v3-turbo int8 實測（csukuangfj export）：zh CER 24.58%、
+    // RTF 1.12 — 長音檔大量漏字（模型層面失敗，調參無解），不採用。
+    // 重測需重加 case（128 mel featConfig + turbo 檔名），git 歷史可救回。
     default:
       throw UnsupportedError('Unknown model kind: $kind');
   }

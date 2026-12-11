@@ -19,7 +19,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get modelNameWenetYue => 'WSYue Conformer';
 
   @override
-  String get modelNameParakeetV2 => 'Parakeet TDT v2';
+  String get modelNameParakeetV2 => 'Parakeet TDT Ultra';
 
   @override
   String get modelNameMoonshineV2En => 'Moonshine v2 英文';
@@ -32,9 +32,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get modelNameDraftEn => '草稿 X-ASR';
-
-  @override
-  String get modelNameDraftYue => '草稿 Paraformer 粵語';
 
   @override
   String get punctShort => '標點';
@@ -433,7 +430,7 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get modelNameWenetYue => 'WSYue Conformer';
 
   @override
-  String get modelNameParakeetV2 => 'Parakeet TDT v2';
+  String get modelNameParakeetV2 => 'Parakeet TDT Ultra';
 
   @override
   String get modelNameMoonshineV2En => 'Moonshine v2 英文';
@@ -446,9 +443,6 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
 
   @override
   String get modelNameDraftEn => '草稿 X-ASR';
-
-  @override
-  String get modelNameDraftYue => '草稿 Paraformer 粤语';
 
   @override
   String get punctShort => '标点';
@@ -847,7 +841,7 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get modelNameWenetYue => 'WSYue Conformer';
 
   @override
-  String get modelNameParakeetV2 => 'Parakeet TDT v2';
+  String get modelNameParakeetV2 => 'Parakeet TDT Ultra';
 
   @override
   String get modelNameMoonshineV2En => 'Moonshine v2 英文';
@@ -860,9 +854,6 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get modelNameDraftEn => '草稿 X-ASR';
-
-  @override
-  String get modelNameDraftYue => '草稿 Paraformer 粵語';
 
   @override
   String get punctShort => '標點';

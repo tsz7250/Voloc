@@ -65,7 +65,6 @@ String modelLabel(DedicatedModel m, AppLocalizations l10n) => switch (m.id) {
       'punct' => l10n.modelNamePunct,
       'draft-zh-2025' => l10n.modelNameDraftZh,
       'draft-en-xasr' => l10n.modelNameDraftEn,
-      'draft-yue-para' => l10n.modelNameDraftYue,
       _ => m.label,
     };
 

@@ -19,7 +19,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get modelNameWenetYue => 'WSYue Conformer';
 
   @override
-  String get modelNameParakeetV2 => 'Parakeet TDT v2';
+  String get modelNameParakeetV2 => 'Parakeet TDT Ultra';
 
   @override
   String get modelNameMoonshineV2En => 'Moonshine v2 English';
@@ -32,9 +32,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get modelNameDraftEn => 'Draft X-ASR';
-
-  @override
-  String get modelNameDraftYue => 'Draft Paraformer Cantonese';
 
   @override
   String get punctShort => 'punctuation';

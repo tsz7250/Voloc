@@ -237,7 +237,10 @@ void main() {
       () {
     expect(draftModelFor('zh')!.id, 'draft-zh-2025');
     expect(draftModelFor('en')!.id, 'draft-en-xasr');
-    expect(draftModelFor('yue')!.id, 'draft-yue-para');
+    // yue re-decodes the final WSYue model — same id, no separate download.
+    expect(draftModelFor('yue')!.id, 'wenet-yue');
+    expect(draftModelFor('yue')!.kind, 'wenet-ctc-redecode');
+    expect(draftModelFor('yue')!.files, wenetYue.files);
   });
 
   test('onboardingTargets: chosen models + drafts; punct only when needed',
@@ -276,10 +279,10 @@ void main() {
   });
 
   test('draftConfig: null until the upgrade is downloaded', () {
-    expect(draftConfig(tmp.path, language: 'zh'), isNull);
+    expect(draftConfig(tmp.path, language: 'zh'), (online: null, offline: null));
 
     download(draftZh2025);
-    final cfg = draftConfig(tmp.path, language: 'zh')!;
+    final cfg = draftConfig(tmp.path, language: 'zh').online!;
     expect(cfg.model.transducer.encoder, contains('draft-zh-2025'));
     expect(cfg.model.modelType, 'zipformer2');
     expect(cfg.blankPenalty, 0.0);
@@ -287,25 +290,41 @@ void main() {
 
   test('draftConfig: X-ASR en carries the blank penalty', () {
     download(draftEnXasr);
-    final cfg = draftConfig(tmp.path, language: 'en')!;
+    final cfg = draftConfig(tmp.path, language: 'en').online!;
     expect(cfg.model.transducer.encoder, contains('draft-en-xasr'));
     expect(cfg.blankPenalty, 1.5);
   });
 
-  test('draftConfig: yue uses the streaming paraformer', () {
-    final yueDraft = draftModels.firstWhere((m) => m.id == 'draft-yue-para');
-    expect(draftConfig(tmp.path, language: 'yue'), isNull);
+  test('draftConfig: yue re-decodes the final WSYue model (offline shape)',
+      () {
+    final yueDraft = draftModelFor('yue')!;
+    expect(draftConfig(tmp.path, language: 'yue'), (online: null, offline: null));
 
     download(yueDraft);
-    final cfg = draftConfig(tmp.path, language: 'yue')!;
-    expect(cfg.model.paraformer.encoder, contains('draft-yue-para'));
-    expect(cfg.model.paraformer.decoder, contains('draft-yue-para'));
+    final cfg = draftConfig(tmp.path, language: 'yue');
+    expect(cfg.online, isNull);
+    final offline = cfg.offline!;
+    expect(offline.model.wenetCtc.model, contains('wenet-yue'));
+    expect(offline.model.tokens, contains('wenet-yue'));
+  });
+
+  test('draftRedecodeDue: instant start, paces on decode wall, skips tail',
+      () {
+    // First update fires after 1s of fresh audio.
+    expect(draftRedecodeDue(1.0, 0, 5), isTrue);
+    expect(draftRedecodeDue(0.9, 0, 5), isFalse);
+    // A slow decode stretches the next gap (1.2 × wall).
+    expect(draftRedecodeDue(2.4, 2.0, 10), isTrue);
+    expect(draftRedecodeDue(2.3, 2.0, 10), isFalse);
+    // Near the segment tail pass 2 takes over — stop re-decoding.
+    expect(draftRedecodeDue(10, 0, 28), isFalse);
+    expect(draftRedecodeDue(10, 0, 27.9), isTrue);
   });
 
   test('incomplete draft download yields no draft', () {
     touch('draft-zh-2025/encoder.int8.onnx', 10);
     touch('draft-zh-2025/tokens.txt', 4); // wrong size
-    expect(draftConfig(tmp.path, language: 'zh'), isNull);
+    expect(draftConfig(tmp.path, language: 'zh'), (online: null, offline: null));
   });
 
   mainSplitTests();
