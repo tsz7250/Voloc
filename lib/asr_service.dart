@@ -988,12 +988,19 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
             draftOffline == null &&
             (cfg.online != null || cfg.offline != null)) {
           // Build when the upgrade for [draftLanguage] is on disk — covers
-          // the first install and the post-download hot-swap.
-          if (cfg.online != null) {
-            draftRecognizer = sherpa_onnx.OnlineRecognizer(cfg.online!);
-            draftStream = draftRecognizer!.createStream();
-          } else {
-            draftOffline = sherpa_onnx.OfflineRecognizer(cfg.offline!);
+          // the first install and the post-download hot-swap. Local catch:
+          // a corrupt draft must not error the whole engine (it's an
+          // enhancement) — purge so the next launch re-downloads.
+          try {
+            if (cfg.online != null) {
+              draftRecognizer = sherpa_onnx.OnlineRecognizer(cfg.online!);
+              draftStream = draftRecognizer!.createStream();
+            } else {
+              draftOffline = sherpa_onnx.OfflineRecognizer(cfg.offline!);
+            }
+          } catch (e) {
+            debugPrint('Draft model failed to load; purging: $e');
+            purgeModelDir(req.modelsDir, draftModelFor(draftLanguage)!.id);
           }
           lastDraftSent = '';
           req.uiSendPort.send(_DraftText(''));
@@ -1031,6 +1038,7 @@ _FinalEngines _buildFinal(
     sherpa_onnx.OfflineRecognizerConfig? config,
     bool selfPunctuating,
     bool funasr,
+    String id,
   }) choice,
   String modelsDir,
 ) {
@@ -1063,7 +1071,15 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
       'download must complete before entering the app',
     );
   }
-  var eng = _buildFinal(choice, req.modelsDir);
+  final _FinalEngines eng;
+  try {
+    eng = _buildFinal(choice, req.modelsDir);
+  } catch (e) {
+    // Corrupt/truncated download — purge so the next launch re-downloads.
+    debugPrint('ASR model ${choice.id} failed to load; purging: $e');
+    purgeModelDir(req.modelsDir, choice.id);
+    rethrow;
+  }
   var funasr = eng.funasr;
   var recognizer = eng.recognizer;
   var punct = eng.punct;
@@ -1111,7 +1127,16 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
           );
           return;
         }
-        final eng = _buildFinal(choice, req.modelsDir);
+        final _FinalEngines eng;
+        try {
+          eng = _buildFinal(choice, req.modelsDir);
+        } catch (e) {
+          // Corrupt files — purge so the download can be redone; keep the
+          // currently loaded recognizer serving the session.
+          debugPrint('ASR model ${choice.id} failed to load; purging: $e');
+          purgeModelDir(req.modelsDir, choice.id);
+          return;
+        }
         recognizer?.free();
         punct?.free();
         funasr?.close();

@@ -57,6 +57,23 @@ void main() {
     await waitFor(() => tasks.taskFor(path) == null);
   });
 
+  test('meta audioSeconds tracks live PCM while recording (kill-safe)',
+      () async {
+    final store = TranscriptStore();
+    final task = tasks.open();
+    await task.start();
+    final path = task.path!;
+    task.acceptPcm(Uint8List(1026)); // 513 samples
+    engines.single.emit('即時句', start: 0);
+    await waitFor(() => store.readMeta(path).starts.isNotEmpty);
+    expect(store.readSync(path), '即時句');
+    expect(store.readMeta(path).audioSeconds, closeTo(513 / 16000, 0.000001));
+    expect(task.busy, isTrue); // still recording — kill would resume here
+    task.stop();
+    engines.single.finish.complete();
+    await waitFor(() => !task.busy);
+  });
+
   test('two conversations run independently and the third waits for a slot',
       () async {
     final conversations = <ConversationTask>[];

@@ -25,6 +25,13 @@ typedef TranscriptMeta = ({double audioSeconds, List<double?> starts});
 class TranscriptStore {
   Directory? _dir;
 
+  /// Content cache keyed by path: (mtime, size, content). [list] reuses the
+  /// stored content when a file's stat matches — during recording the home
+  /// page reloads many times per second and only the one file being written
+  /// to actually changes. Rebuilt on every [list] call so deleted files
+  /// drop out.
+  final Map<String, (DateTime, int, String)> _contentCache = {};
+
   Future<Directory> _transcriptsDir() async {
     final cached = _dir;
     if (cached != null) return cached;
@@ -173,7 +180,8 @@ class TranscriptStore {
 
   /// All conversations, newest first. Reads are synchronous (small text
   /// files, called on list refreshes) so the whole listing completes in one
-  /// event-loop turn.
+  /// event-loop turn; unchanged files reuse cached content (see
+  /// [_contentCache]).
   Future<List<ConversationEntry>> list() async {
     final dir = await _transcriptsDir();
     final files = dir
@@ -183,18 +191,33 @@ class TranscriptStore {
         .toList()
       ..sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
     final out = <ConversationEntry>[];
+    final fresh = <String, (DateTime, int, String)>{};
     for (final f in files) {
       try {
+        final stat = f.statSync();
+        final cached = _contentCache[f.path];
+        final String content;
+        if (cached != null &&
+            cached.$1 == stat.modified &&
+            cached.$2 == stat.size) {
+          content = cached.$3;
+        } else {
+          content = f.readAsStringSync();
+        }
+        fresh[f.path] = (stat.modified, stat.size, content);
         out.add((
           path: f.path,
           title: _title(f.path),
-          content: f.readAsStringSync(),
-          modified: _dateFromName(f.path) ?? f.statSync().modified,
+          content: content,
+          modified: _dateFromName(f.path) ?? stat.modified,
         ));
       } catch (_) {
         // File vanished mid-listing — skip it.
       }
     }
+    _contentCache
+      ..clear()
+      ..addAll(fresh);
     return out;
   }
 

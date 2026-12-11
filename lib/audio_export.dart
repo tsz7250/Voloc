@@ -24,7 +24,15 @@ Future<File> prepareAudioExport(String txtPath) async {
   File? output;
   var began = false;
   try {
+    // Sweep stale export dirs first: they are always from a finished share
+    // (deleting right after share() returns could race a slow share target).
     final tmp = await getTemporaryDirectory();
+    await for (final entry
+        in tmp.list().where((e) => e.path.contains('audio-export-'))) {
+      try {
+        await entry.delete(recursive: true);
+      } catch (_) {}
+    }
     final dir = await tmp.createTemp('audio-export-');
     output = File(
       p.join(dir.path, '${p.basenameWithoutExtension(txtPath)}.aac'),

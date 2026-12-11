@@ -27,8 +27,13 @@ class OnboardingPage extends StatefulWidget {
 
 class _OnboardingPageState extends State<OnboardingPage> {
   final Set<String> _langs = {};
-  final Map<String, String> _choice = {
-    for (final v in languageValues) v: modelFor(v)?.id ?? bundledId,
+  // Start from the persisted choice when the wizard re-opens after a failed
+  // download — falling back to the recommendation would silently overwrite it.
+  late final Map<String, String> _choice = {
+    for (final v in languageValues)
+      v: _asr.modelChoice[v] != null && _asr.modelChoice[v] != bundledId
+          ? _asr.modelChoice[v]!
+          : modelFor(v)?.id ?? bundledId,
   };
 
   /// Download step: the wizard body is replaced by per-model progress until
@@ -97,10 +102,9 @@ class _OnboardingPageState extends State<OnboardingPage> {
     if (v != null) setState(() => _choice[lang] = v);
   }
 
-  /// Persists choices and marks onboarding done.
+  /// Persists choices (done flag is written only after downloads succeed or
+  /// the user skips — a failed download must re-open the wizard next launch).
   Future<void> _persistChoices() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(OnboardingPage.donePref, '1');
     for (final lang in languageValues) {
       await _asr.setModelChoice(lang, _choice[lang] ?? bundledId);
     }
@@ -111,6 +115,11 @@ class _OnboardingPageState extends State<OnboardingPage> {
     await _asr.setDefaultLanguage(langs.isEmpty ? 'zh' : langs.first);
   }
 
+  Future<void> _markDone() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(OnboardingPage.donePref, '1');
+  }
+
   /// The download button: persist, then switch to the progress step. Without
   /// models to fetch, enter the app right away (punctuation still downloads
   /// in the background).
@@ -119,6 +128,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
     await _persistChoices();
     if (!mounted) return;
     if (_targets.isEmpty) {
+      await _markDone();
+      if (!mounted) return;
       Navigator.of(context).pop();
       return;
     }
@@ -149,7 +160,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
   }
 
   /// Downloads run one at a time; the downloader skips files already on disk,
-  /// so a retry resumes from the first missing file.
+  /// so a retry resumes from the first missing file. Done is marked only when
+  /// every target landed — an interrupted download re-opens the wizard.
   Future<void> _runDownloads() async {
     await _asr.ensureModelsDir();
     for (final m in _targets) {
@@ -160,6 +172,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
         return;
       }
     }
+    await _markDone();
   }
 
   bool _downloaded(DedicatedModel m) =>
@@ -235,9 +248,24 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   const SizedBox(height: 8),
                   Align(
                     alignment: Alignment.centerRight,
-                    child: FilledButton.tonal(
-                      onPressed: _retry,
-                      child: Text(l10n.retry),
+                    child: Wrap(
+                      spacing: 12,
+                      children: [
+                        // Escape hatch for users without usable network —
+                        // marks onboarding done so the wizard stays closed.
+                        TextButton(
+                          onPressed: () async {
+                            await _markDone();
+                            if (!mounted) return;
+                            Navigator.of(context).pop();
+                          },
+                          child: Text(l10n.skipForNow),
+                        ),
+                        FilledButton.tonal(
+                          onPressed: _retry,
+                          child: Text(l10n.retry),
+                        ),
+                      ],
                     ),
                   ),
                 ],

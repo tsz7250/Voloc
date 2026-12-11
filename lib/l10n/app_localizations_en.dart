@@ -400,6 +400,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get retry => 'Retry';
 
   @override
+  String get skipForNow => 'Skip for now; download later in Settings';
+
+  @override
   String get languagesAndModels => 'Languages & models';
 
   @override

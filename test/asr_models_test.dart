@@ -142,6 +142,7 @@ void main() {
         resolveFinalConfig(tmp.path, 'zh', 'paraformer-zh', models: models)!;
     expect(cfg.config!.model.paraformer.model, contains('paraformer-zh'));
     expect(cfg.selfPunctuating, isFalse);
+    expect(cfg.id, 'paraformer-zh'); // purge target when load fails
   });
 
   test("legacy 'bundled' choice falls to a downloaded same-language model", () {
@@ -160,6 +161,7 @@ void main() {
         resolveFinalConfig(tmp.path, 'zh', 'funasr-nano', models: models)!;
     expect(cfg.funasr, isTrue);
     expect(cfg.selfPunctuating, isTrue);
+    expect(cfg.id, 'funasr-nano');
   });
 
   test('en: moonshine choice self-punctuates; parakeet ignored unless chosen',
@@ -231,6 +233,15 @@ void main() {
     expect(punctModel.isDownloaded(tmp.path), isTrue);
     // Downloading punct alone must not change ASR model resolution.
     expect(resolveFinalConfig(tmp.path, 'zh', 'high', models: models), isNull);
+  });
+
+  test('purgeModelDir deletes the model directory and tolerates absence', () {
+    download(para);
+    expect(Directory(p.join(tmp.path, 'paraformer-zh')).existsSync(), isTrue);
+    purgeModelDir(tmp.path, 'paraformer-zh');
+    expect(Directory(p.join(tmp.path, 'paraformer-zh')).existsSync(), isFalse);
+    // Missing dir — no throw.
+    purgeModelDir(tmp.path, 'paraformer-zh');
   });
 
   test('draftModelFor picks per-language upgrades; every app language covered',

@@ -778,6 +778,12 @@ abstract class AppLocalizations {
   /// **'重試'**
   String get retry;
 
+  /// No description provided for @skipForNow.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'先略過，稍後可於設定下載'**
+  String get skipForNow;
+
   /// No description provided for @languagesAndModels.
   ///
   /// In zh_Hant, this message translates to:

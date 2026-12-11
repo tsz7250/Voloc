@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:voloc/audio_export.dart';
 import 'package:voloc/transcript_store.dart';
 
@@ -82,5 +84,23 @@ void main() {
     final path = await TranscriptStore().saveLines(null, []);
     await expectLater(prepareAudioExport(path), throwsStateError);
     expect(calls, isEmpty);
+  });
+
+  test('a new export sweeps stale export temp dirs, keeps its own', () async {
+    final tmp = await getTemporaryDirectory();
+    final stale1 = Directory(p.join(tmp.path, 'audio-export-old1'))
+      ..createSync();
+    File(p.join(stale1.path, 'old.aac')).writeAsBytesSync([9]);
+    Directory(p.join(tmp.path, 'audio-export-old2')).createSync();
+
+    final path = await TranscriptStore().saveLines(null, []);
+    File(TranscriptStore.pcmPath(path)).writeAsBytesSync([1, 2]);
+    final exported = await prepareAudioExport(path);
+
+    expect(stale1.existsSync(), isFalse);
+    expect(Directory(p.join(tmp.path, 'audio-export-old2')).existsSync(),
+        isFalse);
+    expect(exported.existsSync(), isTrue);
+    expect(exported.parent.path, contains('audio-export-'));
   });
 }

@@ -730,8 +730,11 @@ sherpa_onnx.OfflineRecognizerConfig offlineConfigFor(String kind, String dir,
 /// first launch downloads before entering, so this is a safety net.
 /// [funasr] marks the Fun-ASR-Nano GGUF model — it runs on the llama.cpp
 /// FFI path (FunasrAsr) and its sherpa [config] is never built.
+/// [id] is the resolved on-disk model directory — lets the engine purge a
+/// model whose files fail to load (corrupt download).
 /// [models] is injectable for tests.
-({sherpa_onnx.OfflineRecognizerConfig? config, bool selfPunctuating, bool funasr})?
+({sherpa_onnx.OfflineRecognizerConfig? config, bool selfPunctuating, bool funasr,
+      String id})?
     resolveFinalConfig(String dir, String language, String modelId,
         {List<DedicatedModel> models = dedicatedModels}) {
   DedicatedModel? pick;
@@ -756,11 +759,25 @@ sherpa_onnx.OfflineRecognizerConfig offlineConfigFor(String kind, String dir,
   if (pick == null) return null;
   if (pick.kind == 'funasr-llm') {
     // [config] is a placeholder — never instantiated when [funasr].
-    return (config: null, selfPunctuating: true, funasr: true);
+    return (config: null, selfPunctuating: true, funasr: true, id: pick.id);
   }
   return (
     config: pick.buildConfig(dir),
     selfPunctuating: pick.selfPunctuating,
-    funasr: false
+    funasr: false,
+    id: pick.id
   );
+}
+
+/// Delete a model's directory after its files failed to load (corrupt or
+/// truncated download): `isDownloaded` goes false again, so the background
+/// punct/draft fetch re-downloads on the next launch and the settings page
+/// offers the button for dedicated models. Build-time failures only — a
+/// failure while decoding a segment never deletes data.
+void purgeModelDir(String modelsDir, String id) {
+  try {
+    Directory(p.join(modelsDir, id)).deleteSync(recursive: true);
+  } catch (_) {
+    // Already gone / locked — leave it for the next attempt.
+  }
 }

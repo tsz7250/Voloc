@@ -155,6 +155,23 @@ void main() {
     });
   });
 
+  test('list picks up file changes despite the content cache', () async {
+    mockPathProvider();
+    final store = TranscriptStore();
+
+    final path = await store.append(null, '第一段');
+    expect((await store.list()).first.content, '第一段');
+
+    // Append grows the file; saveLines rewrites it. Both must invalidate.
+    await store.append(path, '第二段');
+    expect((await store.list()).first.content, '第一段\n第二段');
+    await store.saveLines(path, ['全新內容']);
+    expect((await store.list()).first.content, '全新內容');
+
+    store.delete(path);
+    expect(await store.list(), isEmpty);
+  });
+
   group('timed text', () {
     test('formatTimestamp pads mm:ss and rolls to hours', () {
       expect(formatTimestamp(0), '00:00');

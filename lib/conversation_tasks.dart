@@ -277,9 +277,15 @@ class ConversationTask extends ChangeNotifier {
         savedPath,
         lines,
       );
+      // Compute the duration at write time: while recording, the
+      // audioSeconds field still holds the previous session's base, and a
+      // kill mid-recording would otherwise shift every resumed timestamp.
+      final seconds = _base +
+          (File(TranscriptStore.pcmPath(savedPath)).lengthSync() - _offset) /
+              32000;
       _store.writeMeta(
         savedPath,
-        audioSeconds: audioSeconds,
+        audioSeconds: seconds,
         starts: starts,
       );
       owner._changed();
