@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -160,27 +161,85 @@ class RoundedProgress extends StatelessWidget {
   }
 }
 
-/// Export options for one conversation: plain text, timestamped text (when
-/// the sidecar carries any segment times) and the saved AAC audio (when a
-/// recording is not still appending to it).
+/// 單筆要匯出的對話：標題、逐字稿路徑與修改時間（組 zip 內檔名用）。
+typedef ExportItem = ({String title, String txtPath, DateTime modified});
+
+/// 一個對話匯出後的 zip 內檔名：日期時間前綴＋消毒過的標題，
+/// 例如 `2026-12-12_1430_新對話.txt`。
+String exportEntryName(String title, DateTime modified, String suffix) {
+  final safe = title.replaceAll(RegExp(r'[/\\:*?"<>|]'), '_');
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${modified.year}-${two(modified.month)}-${two(modified.day)}'
+      '_${two(modified.hour)}${two(modified.minute)}_$safe$suffix';
+}
+
+/// 回傳 [name] 在 [used] 中第一個未用的變體，撞名時在副檔名前加
+/// `_2`、`_3`…
+String uniqueZipName(Set<String> used, String name) {
+  var candidate = name;
+  var i = 2;
+  while (used.contains(candidate)) {
+    candidate =
+        '${p.basenameWithoutExtension(name)}_$i${p.extension(name)}';
+    i++;
+  }
+  used.add(candidate);
+  return candidate;
+}
+
+/// 把 name → bytes 打包成應用程式暫存目錄裡的一個 zip，產生前先清掃
+/// 舊的匯出 zip（與 prepareAudioExport 同一模式）。
+Future<File> buildExportZip(Map<String, List<int>> entries,
+    {Directory? dir}) async {
+  final tmp = dir ?? await getTemporaryDirectory();
+  await for (final e in tmp
+      .list()
+      .where((e) => p.basename(e.path).startsWith('voloc-export-'))) {
+    try {
+      await e.delete(recursive: true);
+    } catch (_) {}
+  }
+  final archive = Archive();
+  for (final e in entries.entries) {
+    archive.addFile(ArchiveFile(e.key, e.value.length, e.value));
+  }
+  final f = File(p.join(
+      tmp.path, 'voloc-export-${DateTime.now().millisecondsSinceEpoch}.zip'));
+  await f.writeAsBytes(ZipEncoder().encode(archive));
+  return f;
+}
+
+/// 一或多個對話的匯出選項：純文字、時間標記文字（sidecar 帶有段落
+/// 時間時）與已存音訊（錄音還在寫入時停用）。單筆直接分享檔案；多筆
+/// 打包成一個 zip。
 Future<void> showExportSheet(
   BuildContext context, {
-  required String title,
-  required String txtPath,
+  required List<ExportItem> items,
   bool recording = false,
 }) async {
   final l10n = AppLocalizations.of(context)!;
   final store = TranscriptStore();
-  final meta = store.readMeta(txtPath);
-  final hasTags = meta.starts.any((s) => s != null);
-  final aacPath = TranscriptStore.audioPath(txtPath);
-  final aac = File(aacPath);
-  final pcm = File(TranscriptStore.pcmPath(txtPath));
-  final hasAudio = !recording &&
-      ((aac.existsSync() && aac.lengthSync() > 0) ||
-          (pcm.existsSync() && pcm.lengthSync() > 0));
 
-  Future<void> shareAudio() async {
+  bool hasAudioFile(String txtPath) {
+    final aac = File(TranscriptStore.audioPath(txtPath));
+    final pcm = File(TranscriptStore.pcmPath(txtPath));
+    return (aac.existsSync() && aac.lengthSync() > 0) ||
+        (pcm.existsSync() && pcm.lengthSync() > 0);
+  }
+
+  final anyTags = items
+      .any((it) => store.readMeta(it.txtPath).starts.any((s) => s != null));
+  final anyAudio = !recording && items.any((it) => hasAudioFile(it.txtPath));
+  final shareText = items.length == 1
+      ? items.first.title
+      : l10n.sharedCount(items.length);
+
+  Future<void> shareFiles(List<XFile> files, String text) =>
+      SharePlus.instance.share(ShareParams(files: files, text: text));
+
+  /// 顯示「準備中」對話框，同時由 [job] 產生要分享的檔案。
+  Future<void> shareWithProgress(
+      Future<List<XFile>> Function() job) async {
     unawaited(
       showDialog<void>(
         context: context,
@@ -199,38 +258,90 @@ Future<void> showExportSheet(
         ),
       ),
     );
-    File? audio;
+    List<XFile>? files;
     Object? failure;
     try {
-      audio = await prepareAudioExport(txtPath);
+      files = await job();
     } catch (e) {
       failure = e;
     }
     if (!context.mounted) return;
     Navigator.of(context, rootNavigator: true).pop();
-    if (failure != null) {
+    if (failure != null || files == null) {
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text(l10n.exportFailed)));
       return;
     }
-    await SharePlus.instance.share(
-      ShareParams(files: [XFile(audio!.path)], text: title),
-    );
+    await shareFiles(files, shareText);
   }
 
   Future<void> shareTimed() async {
-    final lines = File(txtPath)
-        .readAsStringSync()
-        .split('\n')
-        .map((l) => l.trim())
-        .where((l) => l.isNotEmpty)
-        .toList();
-    final tmp = await getTemporaryDirectory();
-    final f = File(p.join(tmp.path,
-        '${p.basenameWithoutExtension(txtPath)}_timed.txt'));
-    await f.writeAsString(buildTimedText(lines, meta.starts));
-    await SharePlus.instance
-        .share(ShareParams(files: [XFile(f.path)], text: title));
+    Future<List<XFile>> build() async {
+      final tmp = await getTemporaryDirectory();
+      final used = <String>{};
+      final files = <XFile>[];
+      for (final it in items) {
+        final meta = store.readMeta(it.txtPath);
+        final lines = File(it.txtPath)
+            .readAsStringSync()
+            .split('\n')
+            .map((l) => l.trim())
+            .where((l) => l.isNotEmpty)
+            .toList();
+        final name = items.length == 1
+            ? '${p.basenameWithoutExtension(it.txtPath)}_timed.txt'
+            : uniqueZipName(
+                used, exportEntryName(it.title, it.modified, '_timed.txt'));
+        final f = File(p.join(tmp.path, name));
+        await f.writeAsString(buildTimedText(lines, meta.starts));
+        files.add(XFile(f.path));
+      }
+      return files;
+    }
+
+    if (items.length == 1) {
+      await shareFiles(await build(), shareText);
+    } else {
+      await shareWithProgress(build);
+    }
+  }
+
+  Future<void> sharePlain() async {
+    if (items.length == 1) {
+      await shareFiles([XFile(items.first.txtPath)], shareText);
+      return;
+    }
+    await shareWithProgress(() async {
+      final used = <String>{};
+      final entries = <String, List<int>>{
+        for (final it in items)
+          uniqueZipName(
+              used, exportEntryName(it.title, it.modified, '.txt')):
+            File(it.txtPath).readAsBytesSync(),
+      };
+      return [XFile((await buildExportZip(entries)).path)];
+    });
+  }
+
+  Future<void> shareAudio() async {
+    await shareWithProgress(() async {
+      final eligible = [
+        for (final it in items)
+          if (hasAudioFile(it.txtPath)) it,
+      ];
+      if (items.length == 1) {
+        return [XFile((await prepareAudioExport(eligible.first.txtPath)).path)];
+      }
+      final used = <String>{};
+      final entries = <String, List<int>>{};
+      for (final it in eligible) {
+        final audio = await prepareAudioExport(it.txtPath);
+        entries[uniqueZipName(
+            used, exportEntryName(it.title, it.modified, '.aac'))] =
+            audio.readAsBytesSync();
+      }
+      return [XFile((await buildExportZip(entries)).path)];
+    });
   }
 
   await showModalBottomSheet<void>(
@@ -242,14 +353,13 @@ Future<void> showExportSheet(
           title: Text(l10n.exportPlainText),
           onTap: () {
             Navigator.pop(sheetContext);
-            SharePlus.instance
-                .share(ShareParams(files: [XFile(txtPath)], text: title));
+            sharePlain();
           },
         ),
         ListTile(
           leading: const Icon(Icons.schedule_outlined),
           title: Text(l10n.exportTimedText),
-          enabled: hasTags,
+          enabled: anyTags,
           onTap: () {
             Navigator.pop(sheetContext);
             shareTimed();
@@ -258,7 +368,7 @@ Future<void> showExportSheet(
         ListTile(
           leading: const Icon(Icons.audiotrack_rounded),
           title: Text(l10n.exportAudio),
-          enabled: hasAudio,
+          enabled: anyAudio,
           onTap: () {
             Navigator.pop(sheetContext);
             shareAudio();

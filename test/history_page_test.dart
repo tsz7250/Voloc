@@ -115,7 +115,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('已選 3'), findsOneWidget);
 
-    await tester.tap(find.text('刪除（3）'));
+    await tester.tap(find.text('刪除'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(TextButton, '刪除'));
     await tester.pumpAndSettle();

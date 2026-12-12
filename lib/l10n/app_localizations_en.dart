@@ -116,16 +116,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get deselectAll => 'Deselect all';
 
   @override
-  String shareCount(int n) {
-    return 'Share ($n)';
-  }
-
-  @override
-  String deleteCount(int n) {
-    return 'Delete ($n)';
-  }
-
-  @override
   String sharedCount(int n) {
     return '$n conversations';
   }

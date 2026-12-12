@@ -466,8 +466,11 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                   ? null
                   : () => showExportSheet(
                         context,
-                        title: _title,
-                        txtPath: _savePath!,
+                        items: [(
+                          title: _title,
+                          txtPath: _savePath!,
+                          modified: DateTime.now(),
+                        )],
                         recording: _recording,
                       ),
             ),

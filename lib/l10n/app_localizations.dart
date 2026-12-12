@@ -304,18 +304,6 @@ abstract class AppLocalizations {
   /// **'取消全選'**
   String get deselectAll;
 
-  /// No description provided for @shareCount.
-  ///
-  /// In zh_Hant, this message translates to:
-  /// **'分享（{n}）'**
-  String shareCount(int n);
-
-  /// No description provided for @deleteCount.
-  ///
-  /// In zh_Hant, this message translates to:
-  /// **'刪除（{n}）'**
-  String deleteCount(int n);
-
   /// No description provided for @sharedCount.
   ///
   /// In zh_Hant, this message translates to:

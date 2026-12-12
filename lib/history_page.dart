@@ -148,6 +148,15 @@ class _HistoryPageState extends State<HistoryPage> {
         text: AppLocalizations.of(context)!.sharedCount(files.length)));
   }
 
+  void _batchExport() {
+    if (_selected.isEmpty) return;
+    showExportSheet(context, items: [
+      for (final e in _filtered)
+        if (_selected.contains(e.path))
+          (title: e.title, txtPath: e.path, modified: e.modified),
+    ]);
+  }
+
   Future<void> _batchDelete() async {
     final n = _selected.length;
     if (n == 0) return;
@@ -335,7 +344,15 @@ class _HistoryPageState extends State<HistoryPage> {
                     child: FilledButton.tonalIcon(
                       onPressed: _selected.isEmpty ? null : _batchShare,
                       icon: const Icon(Icons.share_outlined),
-                      label: Text(l10n.shareCount(_selected.length)),
+                      label: Text(l10n.share),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      onPressed: _selected.isEmpty ? null : _batchExport,
+                      icon: const Icon(Icons.ios_share_outlined),
+                      label: Text(l10n.export),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -349,7 +366,7 @@ class _HistoryPageState extends State<HistoryPage> {
                       ),
                       onPressed: _selected.isEmpty ? null : _batchDelete,
                       icon: const Icon(Icons.delete_outline),
-                      label: Text(l10n.deleteCount(_selected.length)),
+                      label: Text(l10n.delete),
                     ),
                   ),
                 ]),
@@ -461,7 +478,9 @@ class _HistoryPageState extends State<HistoryPage> {
                 onSelected: (v) {
                   if (v == 'rename') _rename(e);
                   if (v == 'export') {
-                    showExportSheet(context, title: e.title, txtPath: e.path);
+                    showExportSheet(context, items: [
+                      (title: e.title, txtPath: e.path, modified: e.modified),
+                    ]);
                   }
                   if (v == 'delete') _delete(e);
                 },

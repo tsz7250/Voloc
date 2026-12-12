@@ -114,16 +114,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deselectAll => '取消全選';
 
   @override
-  String shareCount(int n) {
-    return '分享（$n）';
-  }
-
-  @override
-  String deleteCount(int n) {
-    return '刪除（$n）';
-  }
-
-  @override
   String sharedCount(int n) {
     return '$n 個對話';
   }
@@ -528,16 +518,6 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get deselectAll => '取消全选';
 
   @override
-  String shareCount(int n) {
-    return '分享（$n）';
-  }
-
-  @override
-  String deleteCount(int n) {
-    return '删除（$n）';
-  }
-
-  @override
   String sharedCount(int n) {
     return '$n 个对话';
   }
@@ -940,16 +920,6 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get deselectAll => '取消全選';
-
-  @override
-  String shareCount(int n) {
-    return '分享（$n）';
-  }
-
-  @override
-  String deleteCount(int n) {
-    return '刪除（$n）';
-  }
 
   @override
   String sharedCount(int n) {
