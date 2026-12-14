@@ -37,7 +37,9 @@ final class VoiceProcessingRecorder: NSObject, FlutterStreamHandler {
       engine = audioEngine
       let input = audioEngine.inputNode
       let enabled = (arguments as? [String: Any])?["voiceProcessing"] as? Bool ?? false
-      try input.setVoiceProcessingEnabled(enabled)
+      if input.isVoiceProcessingEnabled != enabled {
+        try input.setVoiceProcessingEnabled(enabled)
+      }
       guard input.isVoiceProcessingEnabled == enabled else {
         throw NSError(domain: "VoiceCapture", code: 3,
           userInfo: [NSLocalizedDescriptionKey: "Requested voice processing mode unavailable"])
@@ -69,6 +71,10 @@ final class VoiceProcessingRecorder: NSObject, FlutterStreamHandler {
           // End safely; restarting could silently change the experiment's input route.
           if notification.name == AVAudioSession.interruptionNotification,
              (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) != AVAudioSession.InterruptionType.began.rawValue { return }
+          if notification.name == AVAudioSession.routeChangeNotification,
+             let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+             let reason = AVAudioSession.RouteChangeReason(rawValue: raw),
+             reason == .categoryChange || reason == .override || reason == .routeConfigurationChange { return }
           self?.stop(error: "Audio interruption or route change")
         })
       }

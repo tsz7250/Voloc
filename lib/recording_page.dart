@@ -361,7 +361,8 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       } else {
         await _start();
       }
-    } catch (_) {
+    } catch (error) {
+      debugPrint('Recording toggle failed: $error');
       if (_recording) await _stop();
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
