@@ -1,0 +1,133 @@
+name: Build Release Artifacts
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+jobs:
+  build_ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter (cached)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Cache pub packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: macos-pub-${{ hashFiles('**/pubspec.lock') }}
+          restore-keys: macos-pub-
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: macos-pods-${{ hashFiles('ios/Podfile.lock') }}
+          restore-keys: macos-pods-
+
+      - name: Cache iOS libfunasr.a
+        id: cache-funasr
+        uses: actions/cache@v4
+        with:
+          path: ios/Runner/Frameworks/libfunasr.a
+          key: ios-libfunasr-${{ hashFiles('native/funasr/**') }}
+
+      - name: Build iOS libfunasr.a
+        if: steps.cache-funasr.outputs.cache-hit != 'true'
+        run: |
+          cmake -S native/funasr -B build_funasr \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DGGML_ACCELERATE=ON \
+            -DGGML_METAL=OFF \
+            -DGGML_OPENMP=OFF
+          cmake --build build_funasr --target funasr -j$(sysctl -n hw.ncpu)
+          mkdir -p ios/Runner/Frameworks
+          libtool -static -o ios/Runner/Frameworks/libfunasr.a $(find build_funasr -name '*.a')
+
+      - name: Download ASR models
+        run: bash scripts/fetch_models.sh
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build unsigned IPA
+        run: flutter build ios --release --no-codesign
+
+      - name: Pack IPA
+        run: |
+          cd build/ios/iphoneos
+          mkdir -p Payload
+          cp -R Runner.app Payload/
+          zip -qry transcript-app-ios-${{ github.ref_name }}.ipa Payload
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: transcript-app-ios-ipa
+          path: build/ios/iphoneos/*.ipa
+
+  build_android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter (cached)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Cache pub packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: linux-pub-${{ hashFiles('**/pubspec.lock') }}
+          restore-keys: linux-pub-
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: linux-gradle-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: linux-gradle-
+
+      - name: Download ASR models
+        run: bash scripts/fetch_models.sh
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build arm64 APK
+        run: flutter build apk --release --target-platform android-arm64
+
+      - name: Rename APK
+        run: |
+          mv build/app/outputs/flutter-apk/app-release.apk \
+             build/app/outputs/flutter-apk/transcript-app-android-${{ github.ref_name }}.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: transcript-app-android-apk
+          path: build/app/outputs/flutter-apk/transcript-app-android-*.apk

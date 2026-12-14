@@ -6,7 +6,7 @@
 
 ## 為什麼是 Voloc
 
-- **隱私**:錄音與逐字稿都留在裝置,沒有雲端、沒有上傳
+- **隱私**:錄音與逐字稿都留在裝置,沒有雲端、沒有上傳(選配:可改經 WebSocket 送到你**自己區網內的電腦**跑更強模型,資料不出區網)
 - **離線可用**:斷網照常轉錄(僅首次下載模型需要網路)
 - **開源**:原始碼公開(MIT),可自行審查、修改、再散佈
 - **無訂閱、無用量上限**:用自己裝置的算力,轉多久都不用錢
@@ -49,7 +49,7 @@ flutter run
 ```
 
 - silero VAD 模型內建於 `assets/models/`;各語言 ASR 模型由 app 內下載(設定 → 模型),未下載時自動改用內建模型
-- iOS CI:`.github/workflows/build-ios.yml`
+- Android / iOS CI:`.github/workflows/build.yml`
 
 ## 專案結構
 
@@ -61,7 +61,10 @@ flutter run
 | `history_page.dart` | 對話列表:搜尋、多選、分享、刪除 |
 | `conversation_setup.dart` | 新對話設定(語言、輸出文字) |
 | `recording_page.dart` | 錄音與即時轉錄畫面 |
-| `asr_service.dart` | 兩段式 ASR 引擎(串流草稿 + VAD 精修) |
+| `asr_service.dart` | 兩段式 ASR 引擎(串流草稿 + VAD 精修)+ 區網電腦遠端管線 |
+| `remote_asr.dart` | 區網電腦 WebSocket client(精修/翻譯/偽串流) |
+| `translation_service.dart` | 地端即時翻譯(ML Kit + OpenCC 繁簡轉換;PC 在線時走 LLM) |
+| `subtitle_scheduler.dart` | 字幕翻譯排程(草稿防抖、段落補譯、繁簡顯示重轉) |
 | `asr_models.dart` | 模型清單、下載來源與解析 |
 | `model_downloader.dart` | 模型下載與管理 |
 | `funasr_ffi.dart` | Fun-ASR-Nano GGUF(llama.cpp runtime)FFI 介接 |

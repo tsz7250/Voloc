@@ -38,8 +38,10 @@ void main() {
     expect(find.textContaining('7 字'), findsOneWidget);
     expect(find.textContaining('第一段對話內容'), findsWidgets);
 
-    // Tap opens the conversation in the editor (loaded into the document).
+    // Tap opens the reading view; the edit button loads the document.
     await tester.tap(find.textContaining('第一段對話內容').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('編輯'));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(TextField, '第一段對話內容'), findsOneWidget);
   });

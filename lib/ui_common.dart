@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
@@ -13,6 +14,7 @@ import 'audio_export.dart';
 import 'conversation_tasks.dart';
 import 'l10n/app_localizations.dart';
 import 'transcript_store.dart';
+import 'translation_service.dart' show SubtitleMode;
 
 String conversationStatusLabel(
   ConversationStatus status,
@@ -37,11 +39,19 @@ Widget sectionHeader(String title) => Padding(
           style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
     );
 
-/// Row trailing: current value plus a chevron.
+/// Row trailing: current value plus a chevron. Single line with ellipsis —
+/// a long value must never squeeze the row title into vertical wrapping.
 Widget valueTrailing(BuildContext context, String value) {
   final color = Theme.of(context).colorScheme.onSurfaceVariant;
   return Row(mainAxisSize: MainAxisSize.min, children: [
-    Flexible(child: Text(value, style: TextStyle(color: color))),
+    Flexible(
+      child: Text(
+        value,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: color),
+      ),
+    ),
     const SizedBox(width: 4),
     Icon(Icons.chevron_right, size: 20, color: color),
   ]);
@@ -111,41 +121,6 @@ Future<bool> showConfirmDialog({
   return ok == true;
 }
 
-/// Output-script picker shared by the setup page and the quick picker:
-/// a locked info row for English (models output directly), otherwise the
-/// simplified/traditional radio group. [value] == null renders the lock.
-class ScriptPicker extends StatelessWidget {
-  final String? value;
-  final ValueChanged<String?>? onChanged;
-  const ScriptPicker({super.key, required this.value, this.onChanged});
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context)!;
-    assert(value == null || onChanged != null);
-    if (value == null) {
-      return ListTile(
-        leading: const Icon(Icons.lock_outline),
-        title: Text(l10n.scriptEnglishTitle),
-        subtitle: Text(l10n.scriptEnglishSubtitle),
-        enabled: false,
-      );
-    }
-    return RadioGroup<String>(
-      groupValue: value,
-      onChanged: onChanged!,
-      child: Column(
-        children: [
-          RadioListTile<String>(
-              value: 'simplified', title: Text(l10n.scriptSimplified)),
-          RadioListTile<String>(
-              value: 'traditional', title: Text(l10n.scriptTraditional)),
-        ],
-      ),
-    );
-  }
-}
-
 /// App-wide rounded linear progress bar.
 class RoundedProgress extends StatelessWidget {
   final double? value;
@@ -159,6 +134,90 @@ class RoundedProgress extends StatelessWidget {
       borderRadius: BorderRadius.circular(3),
     );
   }
+}
+
+/// The translation row under a transcript line — small, secondary colour,
+/// '…' while the translation is still decoding. Empty [text] renders
+/// nothing.
+Widget subtitleLine(
+  BuildContext context,
+  String text, {
+  bool pending = false,
+}) {
+  if (text.isEmpty && !pending) return const SizedBox.shrink();
+  final scheme = Theme.of(context).colorScheme;
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Text(
+      text.isEmpty ? '…' : text,
+      style: TextStyle(
+        fontSize: 15,
+        height: 1.4,
+        color: scheme.onSurfaceVariant,
+      ),
+    ),
+  );
+}
+
+/// Localized label for a [SubtitleMode] — shared by the display-mode
+/// sheet, the export sheet and the settings page.
+String subtitleModeLabel(SubtitleMode mode, AppLocalizations l10n) =>
+    switch (mode) {
+      SubtitleMode.source => l10n.subtitleModeSource,
+      SubtitleMode.bilingual => l10n.subtitleModeBilingual,
+      SubtitleMode.translation => l10n.subtitleModeTranslation,
+    };
+
+/// The three-way display-mode sheet — shared by the recording page (live
+/// subtitle mode) and the reading view (reading mode). Footer carries the
+/// ML Kit attribution the usage guidelines require.
+Future<void> showSubtitleModeSheet(
+  BuildContext context, {
+  required String title,
+  required SubtitleMode current,
+  required ValueChanged<SubtitleMode> onSelect,
+}) async {
+  final l10n = AppLocalizations.of(context)!;
+  final scheme = Theme.of(context).colorScheme;
+  final selected = await showModalBottomSheet<SubtitleMode>(
+    context: context,
+    builder: (sheetContext) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+            child: Text(title,
+                style: const TextStyle(
+                    fontSize: 16, fontWeight: FontWeight.w600)),
+          ),
+          RadioGroup<SubtitleMode>(
+            groupValue: current,
+            onChanged: (v) => Navigator.pop(sheetContext, v),
+            child: Column(
+              children: [
+                for (final mode in SubtitleMode.values)
+                  RadioListTile<SubtitleMode>(
+                    value: mode,
+                    title: Text(subtitleModeLabel(mode, l10n)),
+                  ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            child: Text(
+              l10n.subtitleAttribution,
+              style:
+                  TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+  if (selected != null && selected != current) onSelect(selected);
 }
 
 /// 單筆要匯出的對話：標題、逐字稿路徑與修改時間（組 zip 內檔名用）。
@@ -233,6 +292,9 @@ Future<void> showExportSheet(
   final shareText = items.length == 1
       ? items.first.title
       : l10n.sharedCount(items.length);
+  // Export display mode — picked per export (defaults to the reading
+  // preference), not tied to any live session state.
+  var mode = kSettings.readingMode;
 
   Future<void> shareFiles(List<XFile> files, String text) =>
       SharePlus.instance.share(ShareParams(files: files, text: text));
@@ -275,29 +337,37 @@ Future<void> showExportSheet(
     await shareFiles(files, shareText);
   }
 
-  Future<void> shareTimed() async {
-    Future<List<XFile>> build() async {
+  /// Render one or more text items: single item writes a file in tmp,
+  /// multiple items pack into a single zip via [buildExportZip].
+  Future<List<XFile>> packText(
+    String suffix,
+    Future<String> Function(ExportItem it) render,
+  ) async {
+    if (items.length == 1) {
+      final it = items.first;
       final tmp = await getTemporaryDirectory();
-      final used = <String>{};
-      final files = <XFile>[];
-      for (final it in items) {
-        final meta = store.readMeta(it.txtPath);
-        final lines = File(it.txtPath)
-            .readAsStringSync()
-            .split('\n')
-            .map((l) => l.trim())
-            .where((l) => l.isNotEmpty)
-            .toList();
-        final name = items.length == 1
-            ? '${p.basenameWithoutExtension(it.txtPath)}_timed.txt'
-            : uniqueZipName(
-                used, exportEntryName(it.title, it.modified, '_timed.txt'));
-        final f = File(p.join(tmp.path, name));
-        await f.writeAsString(buildTimedText(lines, meta.starts));
-        files.add(XFile(f.path));
-      }
-      return files;
+      final f = File(p.join(
+          tmp.path, '${p.basenameWithoutExtension(it.txtPath)}$suffix'));
+      await f.writeAsString(await render(it));
+      return [XFile(f.path)];
     }
+    final used = <String>{};
+    final entries = <String, List<int>>{};
+    for (final it in items) {
+      entries[uniqueZipName(
+              used, exportEntryName(it.title, it.modified, suffix))] =
+          utf8.encode(await render(it));
+    }
+    return [XFile((await buildExportZip(entries)).path)];
+  }
+
+  Future<void> shareTimed() async {
+    Future<List<XFile>> build() => packText('_timed.txt', (it) async {
+          final meta = store.readMeta(it.txtPath);
+          final (lines, extra) = await store.readExportLines(
+              it.txtPath, mode, script: kSettings.chineseScript);
+          return buildTimedText(lines, meta.starts, extra: extra);
+        });
 
     if (items.length == 1) {
       await shareFiles(await build(), shareText);
@@ -307,20 +377,35 @@ Future<void> showExportSheet(
   }
 
   Future<void> sharePlain() async {
-    if (items.length == 1) {
-      await shareFiles([XFile(items.first.txtPath)], shareText);
+    // Source mode keeps the original file (name and mtime stay intact).
+    if (mode == SubtitleMode.source) {
+      if (items.length == 1) {
+        await shareFiles([XFile(items.first.txtPath)], shareText);
+        return;
+      }
+      await shareWithProgress(() async {
+        final used = <String>{};
+        final entries = <String, List<int>>{
+          for (final it in items)
+            uniqueZipName(
+                used, exportEntryName(it.title, it.modified, '.txt')):
+              File(it.txtPath).readAsBytesSync(),
+        };
+        return [XFile((await buildExportZip(entries)).path)];
+      });
       return;
     }
-    await shareWithProgress(() async {
-      final used = <String>{};
-      final entries = <String, List<int>>{
-        for (final it in items)
-          uniqueZipName(
-              used, exportEntryName(it.title, it.modified, '.txt')):
-            File(it.txtPath).readAsBytesSync(),
-      };
-      return [XFile((await buildExportZip(entries)).path)];
-    });
+    await shareWithProgress(() => packText('.txt', (it) async {
+          final (lines, extra) = await store.readExportLines(
+              it.txtPath, mode, script: kSettings.chineseScript);
+          final out = <String>[];
+          for (var i = 0; i < lines.length; i++) {
+            out.add(lines[i]);
+            final sub = i < extra.length ? extra[i] : null;
+            if (sub != null && sub.isNotEmpty) out.add(sub);
+          }
+          return out.join('\n');
+        }));
   }
 
   Future<void> shareAudio() async {
@@ -347,15 +432,34 @@ Future<void> showExportSheet(
   await showModalBottomSheet<void>(
     context: context,
     builder: (sheetContext) => SafeArea(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        ListTile(
-          leading: const Icon(Icons.text_snippet_outlined),
-          title: Text(l10n.exportPlainText),
-          onTap: () {
-            Navigator.pop(sheetContext);
-            sharePlain();
-          },
-        ),
+      child: StatefulBuilder(
+        builder: (sheetContext, setSheetState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: SegmentedButton<SubtitleMode>(
+                showSelectedIcon: false,
+                segments: [
+                  for (final m in SubtitleMode.values)
+                    ButtonSegment(
+                      value: m,
+                      label: Text(subtitleModeLabel(m, l10n)),
+                    ),
+                ],
+                selected: {mode},
+                onSelectionChanged: (s) =>
+                    setSheetState(() => mode = s.first),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.text_snippet_outlined),
+              title: Text(l10n.exportPlainText),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                sharePlain();
+              },
+            ),
         ListTile(
           leading: const Icon(Icons.schedule_outlined),
           title: Text(l10n.exportTimedText),
@@ -374,7 +478,9 @@ Future<void> showExportSheet(
             shareAudio();
           },
         ),
-      ]),
+          ],
+        ),
+      ),
     ),
   );
 }

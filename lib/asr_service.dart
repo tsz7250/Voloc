@@ -8,9 +8,13 @@ import 'package:flutter_open_chinese_convert/flutter_open_chinese_convert.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 
+import 'app_settings.dart';
 import 'asr_models.dart';
 import 'funasr_ffi.dart';
 import 'model_downloader.dart';
+import 'remote_asr.dart';
+import 'subtitle_scheduler.dart';
+import 'translation_service.dart';
 
 /// Two-pass ASR engine.
 ///
@@ -57,13 +61,67 @@ class FinalSegment {
   // Segment start in seconds relative to the conversation's audio start
   // (null for manual/editor lines). Drives timestamped exports.
   double? start;
+  // On-device subtitle translation of [text] — raw ML Kit output
+  // (simplified Chinese when the subtitle target is Chinese; the display
+  // script converts at render time). '' = none.
+  String translation = '';
+
+  /// [translation] in display form (OpenCC-converted when the subtitle
+  /// script setting says so) — widgets render this, never the raw form.
+  String translationDisplay = '';
+
+  // True while the translation pass is still running.
+  bool translating = false;
   FinalSegment(this.index, {this.raw = ''}) : text = raw;
 }
 
 class AsrService extends ChangeNotifier {
-  AsrService({this.sessionWorker = false});
+  AsrService({
+    this.sessionWorker = false,
+    TranslationService? translations,
+    @visibleForTesting Future<String> Function(String)? toTraditional,
+  })  : translations = translations ?? kTranslation,
+        _toTraditional = toTraditional ?? _defaultToTraditional {
+    // Unified Chinese script flips must reconvert both live transcript and
+    // translation display forms — modes are read straight off kSettings.
+    _lastChineseScript = kSettings.chineseScript;
+    _subtitles = SubtitleScheduler(
+      translations: this.translations,
+      finals: finals,
+      language: () => language,
+      draftRaw: () => _draftRaw,
+      isDisposed: () => _disposed,
+      onChanged: notifyListeners,
+    );
+    kSettings.addListener(_onSettingsChanged);
+    this.translations.onRemoteFallback = _onRemoteFallback;
+  }
 
   final bool sessionWorker;
+
+  /// On-device subtitle translation. Injectable so tests can fake it.
+  final TranslationService translations;
+  final Future<String> Function(String) _toTraditional;
+  static Future<String> _defaultToTraditional(String text) =>
+      ChineseConverter.convert(text, S2T());
+  late final SubtitleScheduler _subtitles;
+  String _lastChineseScript = 'simplified';
+  RemoteConfig _lastRemoteCfg = const RemoteConfig();
+
+  void _onSettingsChanged() {
+    final cfg = kSettings.remoteConfig;
+    if (cfg != _lastRemoteCfg) {
+      _lastRemoteCfg = cfg;
+      // 單一更新路徑 — cfg 專用訊息發給兩個 isolate 與翻譯 client。
+      translations.configureRemote(cfg);
+      _asrSendPort?.send(_RemoteCfgUpdate(cfg));
+      _vadSendPort?.send(_RemoteCfgUpdate(cfg));
+    }
+    if (kSettings.chineseScript == _lastChineseScript) return;
+    _lastChineseScript = kSettings.chineseScript;
+    unawaited(_applyScript(kSettings.chineseScript));
+    unawaited(_subtitles.reconvertDisplays());
+  }
   bool _disposed = false;
   bool Function(String modelId)? modelInUse;
   void modelUsageChanged() => notifyListeners();
@@ -77,6 +135,19 @@ class AsrService extends ChangeNotifier {
   String draft = '';
   bool isSpeech = false;
 
+  /// 遠端引擎退回本地時的一次性提示 kind。
+  /// UI 顯示一次後清空；同一 kind 每次 session 只提示一次。
+  RemoteFallbackKind? remoteFallback;
+  final Set<RemoteFallbackKind> _fallbackShown = {};
+
+  /// 遠端精修連線狀態（null = 尚未回報）— ASR isolate 的 client 回報。
+  bool? remoteConnected;
+
+  /// Live subtitle translation of [draft] in display form ('' = none) —
+  /// trails the raw draft by the debounce in [SubtitleScheduler].
+  String get draftTranslation => _subtitles.draftTranslation;
+  bool get draftTranslating => _subtitles.draftTranslating;
+
   // ── User settings ──
   /// Persisted default, preselected by the new-conversation setup page.
   String defaultLanguage = 'zh';
@@ -89,9 +160,11 @@ class AsrService extends ChangeNotifier {
     'en': bundledId,
   };
 
-  /// Effective values for the current conversation.
+  /// Effective language for the current conversation.
   String language = 'zh';
-  String script = 'simplified';
+
+  /// Unified Chinese output script, owned by [kSettings].
+  String get script => kSettings.chineseScript;
   String? modelsDir;
 
   /// Central download watch — the data layer lives in model_downloader.dart
@@ -125,6 +198,7 @@ class AsrService extends ChangeNotifier {
   int _resetBarrier = -1;
   int _manualSeq = 0;
   String _draftRaw = '';
+  String _draftConvertedRaw = '';
 
   /// Samples fed to [acceptWaveform] for the current conversation (including
   /// the resume base) — the audio-clock source for segment start times.
@@ -156,7 +230,13 @@ class AsrService extends ChangeNotifier {
     defaultLanguage = prefs.getString(_prefDefaultLanguage) ?? defaultLanguage;
     for (final lang in modelChoice.keys.toList()) {
       final value = prefs.getString('$_prefModelChoice$lang');
-      if (value != null) modelChoice[lang] = value;
+      if (value == 'remote') {
+        // Legacy per-language PC choice — reset to bundled local fallback.
+        modelChoice[lang] = bundledId;
+        await prefs.setString('$_prefModelChoice$lang', bundledId);
+      } else if (value != null) {
+        modelChoice[lang] = value;
+      }
     }
   }
 
@@ -179,43 +259,36 @@ class AsrService extends ChangeNotifier {
         // Absent on new installs — nothing to clean.
       }
       if (!sessionWorker) unawaited(_tracker.ensureStarted());
+      _lastRemoteCfg = kSettings.remoteConfig;
+      translations.configureRemote(kSettings.remoteConfig);
 
       _asrReceivePort = ReceivePort();
       _vadReceivePort = ReceivePort();
       final asrReady = Completer<void>();
       final vadReady = Completer<void>();
-      _asrReceivePort!.listen((message) {
-        if (!asrReady.isCompleted) {
-          if (message is SendPort) {
-            _asrSendPort = message;
-            asrReady.complete();
-          } else {
-            asrReady.completeError(StateError('$message'));
-          }
-        } else {
-          _onWorkerMessage(message);
-        }
-      });
-      _vadReceivePort!.listen((message) {
-        if (!vadReady.isCompleted) {
-          if (message is SendPort) {
-            _vadSendPort = message;
-            vadReady.complete();
-          } else {
-            vadReady.completeError(StateError('$message'));
-          }
-        } else {
-          _onWorkerMessage(message);
-        }
-      });
+      _asrReceivePort!.listen(
+        (message) => handleStartupMessage(
+          message,
+          asrReady,
+          (port) => _asrSendPort = port,
+        ),
+      );
+      _vadReceivePort!.listen(
+        (message) => handleStartupMessage(
+          message,
+          vadReady,
+          (port) => _vadSendPort = port,
+        ),
+      );
       _asrIsolate = await Isolate.spawn(
         _asrIsolateEntry,
         _AsrInitRequest(
           readyPort: _asrReceivePort!.sendPort,
-          resultPort: _vadReceivePort!.sendPort,
+          resultPort: _asrReceivePort!.sendPort,
           modelsDir: modelsDir,
           language: language,
           choices: Map.of(modelChoice),
+          remoteCfg: kSettings.remoteConfig,
         ),
         onError: _asrReceivePort!.sendPort,
       );
@@ -230,6 +303,7 @@ class AsrService extends ChangeNotifier {
           modelsDir: modelsDir,
           draftEnabled: _draftSupported,
           draftLanguage: language,
+          remoteCfg: kSettings.remoteConfig,
         ),
         onError: _vadReceivePort!.sendPort,
       );
@@ -242,6 +316,11 @@ class AsrService extends ChangeNotifier {
       if (!sessionWorker) unawaited(_ensurePunctDownloaded());
       // Same for the per-language draft upgrade — invisible, no settings UI.
       if (!sessionWorker) unawaited(_ensureDraftDownloaded());
+      // Subtitle packs: fetch on first recording when the live mode shows
+      // subtitles — the on-demand fallback for users who skipped onboarding.
+      if (kSettings.subtitleMode != SubtitleMode.source) {
+        unawaited(_ensureSubtitlePacks());
+      }
     } catch (e) {
       state = EngineState.error;
       error = '$e';
@@ -280,6 +359,40 @@ class AsrService extends ChangeNotifier {
     }
   }
 
+  /// Subtitle language packs — one-time (~60MB); translations fail soft
+  /// until they land, so errors are swallowed here.
+  Future<void> _ensureSubtitlePacks() async {
+    try {
+      await translations.ensurePacks();
+    } catch (_) {
+      // Offline — the next recording (or mode switch) retries.
+    }
+  }
+
+  /// Route worker messages during isolate startup: only `Isolate.spawn`'s
+  /// `onError` (`List`) and explicit `_RecognitionFailed` fail the handshake.
+  @visibleForTesting
+  void handleStartupMessage(
+    dynamic message,
+    Completer<void> ready,
+    void Function(SendPort) onPort,
+  ) {
+    if (!ready.isCompleted) {
+      if (message is SendPort) {
+        onPort(message);
+        ready.complete();
+      } else if (message is List || message is _RecognitionFailed) {
+        ready.completeError(
+          StateError(message is _RecognitionFailed ? message.error : '$message'),
+        );
+      } else {
+        _onWorkerMessage(message);
+      }
+    } else {
+      _onWorkerMessage(message);
+    }
+  }
+
   void _onWorkerMessage(dynamic message) {
     if (message is _WorkerBarrier) {
       _barriers.remove(message.id)?.complete();
@@ -291,6 +404,13 @@ class AsrService extends ChangeNotifier {
         barrier.completeError(StateError(error!));
       }
       _barriers.clear();
+    } else if (message is _RemoteStatus) {
+      if (remoteConnected != message.up) {
+        remoteConnected = message.up;
+        notifyListeners();
+      }
+    } else if (message is _RemoteFallback) {
+      _onRemoteFallback(message.kind);
     } else if (message is _DraftText) {
       _setDraft(message.text);
     } else if (message is _SpeechState) {
@@ -304,12 +424,19 @@ class AsrService extends ChangeNotifier {
       // replaces it in place, so the live text never vanishes at a cut.
       if (message.index <= _resetBarrier) return;
       if (message.index > _maxIndex) _maxIndex = message.index;
-      finals.add(
-        FinalSegment(message.index, raw: _draftRaw)
-          ..decoding = true
-          ..start = _segmentStart(message.samples),
-      );
+      final snapRaw = _draftRaw;
+      final needsConvert = script == 'traditional' &&
+          snapRaw.isNotEmpty &&
+          _draftConvertedRaw != snapRaw;
+      final seg = FinalSegment(message.index, raw: snapRaw)
+        ..text = draft
+        ..decoding = true
+        ..start = _segmentStart(message.samples);
+      finals.add(seg);
       _setDraft('');
+      if (needsConvert) {
+        unawaited(_convertDecodingPreview(seg, snapRaw));
+      }
     } else if (message is _SegmentFound) {
       // A segment still decoding from before the last reset — drop it.
       if (message.index <= _resetBarrier) return;
@@ -326,15 +453,18 @@ class AsrService extends ChangeNotifier {
         }
         if (s == null) {
           s = FinalSegment(message.index, raw: message.text);
+          if (script == 'traditional') s.text = '';
           finals.add(s);
         } else {
           s.raw = message.text;
         }
-        s.text = message.text;
         s.decoding = false;
         s.converted = script != 'traditional';
         if (script == 'traditional') {
           unawaited(_convertSegment(s));
+        } else {
+          s.text = message.text;
+          unawaited(_subtitles.translateSegmentIfDue(s));
         }
       }
     } else if (message is _ResetDone) {
@@ -347,21 +477,57 @@ class AsrService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 一次性遠端 fallback 提示 — 同一 kind 每次 session 只出現一次。
+  void _onRemoteFallback(RemoteFallbackKind kind) {
+    if (_fallbackShown.add(kind)) {
+      remoteFallback = kind;
+      notifyListeners();
+    }
+  }
+
   void _setDraft(String raw) {
     _draftRaw = raw;
-    draft = raw;
-    if (script == 'traditional' && raw.isNotEmpty) {
-      unawaited(() async {
-        try {
-          final converted = await ChineseConverter.convert(raw, S2T());
-          if (!_disposed && _draftRaw == raw && script == 'traditional') {
-            draft = converted;
-            notifyListeners();
-          }
-        } catch (_) {
-          // Conversion unavailable — keep the raw text.
+    _subtitles.onDraftChanged(raw);
+    if (raw.isEmpty || script != 'traditional') {
+      draft = raw;
+      _draftConvertedRaw = '';
+      return;
+    }
+    unawaited(() async {
+      try {
+        final converted = await _toTraditional(raw);
+        if (!_disposed && _draftRaw == raw && script == 'traditional') {
+          draft = converted;
+          _draftConvertedRaw = raw;
+          notifyListeners();
         }
-      }());
+      } catch (_) {
+        // Conversion unavailable — keep the raw text.
+        if (!_disposed && _draftRaw == raw) {
+          draft = raw;
+          _draftConvertedRaw = raw;
+          notifyListeners();
+        }
+      }
+    }());
+  }
+
+  Future<void> _convertDecodingPreview(FinalSegment s, String raw) async {
+    try {
+      final converted = await _toTraditional(raw);
+      if (!_disposed &&
+          s.decoding &&
+          finals.contains(s) &&
+          s.raw == raw &&
+          script == 'traditional') {
+        s.text = converted;
+        notifyListeners();
+      }
+    } catch (_) {
+      if (!_disposed && s.decoding && finals.contains(s) && s.raw == raw) {
+        s.text = raw;
+        notifyListeners();
+      }
     }
   }
 
@@ -369,20 +535,44 @@ class AsrService extends ChangeNotifier {
     if (s.edited) return;
     if (_converting++ == 0) _conversionIdle = Completer<void>();
     try {
-      final converted = await ChineseConverter.convert(s.raw, S2T());
+      final converted = await _toTraditional(s.raw);
       if (!_disposed && finals.contains(s) && script == 'traditional') {
         s.text = converted;
         s.converted = true;
+        unawaited(_subtitles.translateSegmentIfDue(s));
         notifyListeners();
       }
     } catch (_) {
       // Conversion unavailable — keep the raw text.
+      if (!_disposed && finals.contains(s)) s.text = s.raw;
       s.converted = true;
+      unawaited(_subtitles.translateSegmentIfDue(s));
       if (!_disposed) notifyListeners();
     } finally {
       if (--_converting == 0) _conversionIdle?.complete();
     }
   }
+
+  @visibleForTesting
+  void debugOnDraft(String text) => _onWorkerMessage(_DraftText(text));
+
+  @visibleForTesting
+  void debugOnSegmentDetected(int index, {int samples = 16000}) =>
+      _onWorkerMessage(_SegmentDetected(index, samples: samples));
+
+  @visibleForTesting
+  void debugOnSegmentFound(int index, String text) =>
+      _onWorkerMessage(_SegmentFound(index, text));
+
+  /// Translate every final segment still missing its translation.
+  Future<void> backfillTranslations({
+    bool reading = false,
+    void Function(int done, int total)? onProgress,
+  }) =>
+      _subtitles.backfill(reading: reading, onProgress: onProgress);
+
+  /// Fill in display forms for translations loaded from the sidecar.
+  Future<void> convertSubtitleDisplays() => _subtitles.convertMissingDisplays();
 
   void acceptWaveform(Float32List samples) {
     samplesFed += samples.length;
@@ -470,10 +660,6 @@ class AsrService extends ChangeNotifier {
     if (!sessionWorker) unawaited(_ensureDraftDownloaded());
   }
 
-  Future<void> setSessionScript(String value) async {
-    await _applyScript(value);
-  }
-
   // Defaults (setup page preselect; persisted; current conversation unaffected).
   Future<void> setDefaultLanguage(String value) async {
     if (value == defaultLanguage) return;
@@ -496,11 +682,9 @@ class AsrService extends ChangeNotifier {
     }
   }
 
-  /// Switch the session's output script; existing text is converted in place
-  /// (manually edited segments keep their text).
+  /// Reconvert live transcript lines in place when the global Chinese script
+  /// flips (manually edited segments keep their text).
   Future<void> _applyScript(String value) async {
-    if (value == script) return;
-    script = value;
     notifyListeners();
 
     if (value == 'traditional') {
@@ -508,10 +692,20 @@ class AsrService extends ChangeNotifier {
         for (final s in finals)
           if (!s.edited) _convertSegment(s),
       ]);
-      if (_draftRaw.isNotEmpty) {
+      final raw = _draftRaw;
+      if (raw.isNotEmpty) {
         try {
-          draft = await ChineseConverter.convert(_draftRaw, S2T());
-        } catch (_) {}
+          final converted = await _toTraditional(raw);
+          if (!_disposed && _draftRaw == raw && script == 'traditional') {
+            draft = converted;
+            _draftConvertedRaw = raw;
+          }
+        } catch (_) {
+          if (!_disposed && _draftRaw == raw) {
+            draft = raw;
+            _draftConvertedRaw = raw;
+          }
+        }
       }
     } else {
       // Back to the model output — no lossy round-trip.
@@ -520,8 +714,9 @@ class AsrService extends ChangeNotifier {
         if (!s.edited) s.text = s.raw;
       }
       draft = _draftRaw;
+      _draftConvertedRaw = '';
     }
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   // ── Downloads ──
@@ -614,7 +809,10 @@ class AsrService extends ChangeNotifier {
     _resetBarrier = -1;
     draft = '';
     _draftRaw = '';
+    _draftConvertedRaw = '';
+    _subtitles.reset();
     isSpeech = false;
+    remoteConnected = null;
     for (final barrier in _barriers.values) {
       barrier.completeError(StateError('Recognizer stopped'));
     }
@@ -625,6 +823,11 @@ class AsrService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    kSettings.removeListener(_onSettingsChanged);
+    if (translations.onRemoteFallback == _onRemoteFallback) {
+      translations.onRemoteFallback = null;
+    }
+    _subtitles.dispose();
     _tracker.dispose();
     unawaited(releaseWorkers());
     super.dispose();
@@ -667,9 +870,26 @@ class _SetDraftEnabled {
   const _SetDraftEnabled(this.enabled, {this.language});
 }
 
+class _RemoteFallback {
+  final RemoteFallbackKind kind;
+  const _RemoteFallback(this.kind);
+}
+
+/// 遠端精修連線狀態（client onUp/onDown + 每次請求後回報）。
+class _RemoteStatus {
+  final bool up;
+  const _RemoteStatus(this.up);
+}
+
+/// PC 設定變更 — 兩 isolate 各收一條；init 後的唯一 cfg 更新路徑。
+class _RemoteCfgUpdate {
+  final RemoteConfig cfg;
+  const _RemoteCfgUpdate(this.cfg);
+}
+
 class _RebuildFinal {
   final String language;
-  final String modelId; // 'bundled' or a DedicatedModel id
+  final String modelId; // 'bundled' | a DedicatedModel id
   const _RebuildFinal({required this.language, required this.modelId});
 }
 
@@ -715,12 +935,14 @@ class _VadInitRequest {
   final String modelsDir;
   final bool draftEnabled;
   final String draftLanguage;
+  final RemoteConfig? remoteCfg;
   const _VadInitRequest({
     required this.asrSegmentPort,
     required this.uiSendPort,
     required this.modelsDir,
     required this.draftEnabled,
     required this.draftLanguage,
+    this.remoteCfg,
   });
 }
 
@@ -730,12 +952,14 @@ class _AsrInitRequest {
   final String modelsDir;
   final String language;
   final Map<String, String> choices;
+  final RemoteConfig? remoteCfg;
   const _AsrInitRequest({
     required this.readyPort,
     required this.resultPort,
     required this.modelsDir,
     required this.language,
     required this.choices,
+    this.remoteCfg,
   });
 }
 
@@ -805,6 +1029,10 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
   // flip chunk and stays idle until speech reopens.
   var draftTailSilence = 0;
 
+  // PC 偽串流 — 宣告在前（resetDraftPreview 會引用）；client 於下方賦值。
+  var streamHealthy = false;
+  late final RemoteClient streamClient;
+
   /// Drop the offline re-decode buffer (segment ended / reset / disabled /
   /// language switched).
   void clearSegBuf() {
@@ -816,7 +1044,9 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
 
   /// New segment / disabled draft / reset — clear both draft modes.
   void resetDraftPreview() {
-    if (draftOffline != null) {
+    if (streamHealthy) {
+      streamClient.stopStream(); // 伺服器清空視窗，回空文字重置預覽。
+    } else if (draftOffline != null) {
       clearSegBuf();
     } else {
       draftRecognizer?.reset(draftStream!);
@@ -839,6 +1069,27 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
       lastDraftSent = draftText;
       req.uiSendPort.send(_DraftText(draftText));
     }
+  }
+
+  // PC 偽串流 — 健康時取代本地草稿：音訊塊轉發、視窗文字回來當預覽；
+  // 斷線即恢復本地草稿（onDown → streamHealthy=false，下一塊走原路徑）。
+  streamClient = RemoteClient(
+    config: req.remoteCfg ?? const RemoteConfig(),
+    onStreamText: (text) {
+      lastDraftSent = text;
+      req.uiSendPort.send(_DraftText(text));
+    },
+    onUp: () {
+      streamHealthy = true;
+      resetDraftPreview();
+    },
+    onDown: () {
+      streamHealthy = false;
+      req.uiSendPort.send(const _RemoteFallback(RemoteFallbackKind.stream));
+    },
+  );
+  if ((req.remoteCfg ?? const RemoteConfig()).isActive) {
+    unawaited(streamClient.connect());
   }
 
   void drainSegments() {
@@ -897,8 +1148,15 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
     }
 
     // Pass 1: update the live draft (only while a draft model is loaded).
+    // PC 偽串流健康時整段跳過 — 同手機 yue 草稿的閘門：偵測到語音才上傳
+    // （靜音不上傳，窗口純語音，Qwen3 不吃前導靜音才不會碎片化）。
     final dec = draftOffline;
-    if (draftEnabled && dec != null) {
+    if (streamHealthy) {
+      if (vad.isDetected()) streamClient.feedStream(samples);
+    } else {
+      // 串流斷線重試 — 冷卻節流在 client 內；連上後 onUp 恢復 PC 預覽。
+      unawaited(streamClient.connect());
+      if (draftEnabled && dec != null) {
       // Offline re-decode mode (yue): accumulate the open segment, decode its
       // whole prefix whenever the pacing rule fires. Short prefixes decode
       // in well under a second — the preview is near-continuous early on and
@@ -948,6 +1206,7 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
         }
       }
     }
+    }
 
     drainSegments();
   }
@@ -965,6 +1224,7 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
   receivePort.listen((message) {
     try {
       if (message is _Shutdown) {
+        streamClient.dispose();
         draftStream?.free();
         draftRecognizer?.free();
         draftOffline?.free();
@@ -990,6 +1250,15 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
           flushInput();
         }
         req.asrSegmentPort.send(message);
+        return;
+      }
+      if (message is _RemoteCfgUpdate) {
+        // PC 串流設定變更 — 重連或收攤；斷線後本地草稿自然接手。
+        streamClient.configure(message.cfg);
+        streamHealthy = streamClient.healthy;
+        if (!streamHealthy && message.cfg.isActive) {
+          unawaited(streamClient.connect());
+        }
         return;
       }
       if (message is _SetDraftEnabled) {
@@ -1060,19 +1329,23 @@ typedef _FinalEngines = ({
   sherpa_onnx.OfflinePunctuation? punct,
 });
 
+class _NativeUnavailableError extends StateError {
+  _NativeUnavailableError(super.message);
+}
+
 /// Build (not yet owned) pass-2 engines for [choice]. Fun-ASR-Nano runs on
 /// the llama.cpp FFI path; [choice.config] is a placeholder then and must
 /// not be instantiated. Nano is self-punctuating.
 _FinalEngines _buildFinal(
-  ({
-    sherpa_onnx.OfflineRecognizerConfig? config,
-    bool selfPunctuating,
-    bool funasr,
-    String id,
-  }) choice,
+  FinalConfigChoice choice,
   String modelsDir,
 ) {
   final funasr = choice.funasr ? FunasrAsr.tryOpen(modelsDir) : null;
+  if (choice.funasr && funasr == null) {
+    throw _NativeUnavailableError(
+      'Fun-ASR-Nano native library unavailable on this platform',
+    );
+  }
   return (
     funasr: funasr,
     recognizer:
@@ -1089,30 +1362,66 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
     throw StateError('Unknown VOLOC_DENOISE: $kDenoiseMode');
   }
 
-  // 'bundled' is a legacy stored value meaning "recommended model".
-  final choice = resolveFinalConfig(
-    req.modelsDir,
-    req.language,
-    req.choices[req.language] ?? bundledId,
-  );
-  if (choice == null) {
-    throw StateError(
-      'no final ASR model downloaded for ${req.language} — onboarding '
-      'download must complete before entering the app',
+  var sessionLanguage = req.language;
+  var currentLocalChoiceId = req.choices[req.language] ?? bundledId;
+  var remoteCfg = req.remoteCfg ?? const RemoteConfig();
+  FunasrAsr? funasr;
+  sherpa_onnx.OfflineRecognizer? recognizer;
+  sherpa_onnx.OfflinePunctuation? punct;
+  var localEnginesBuilt = false;
+
+  void buildLocal({required bool throwIfMissing}) {
+    final choice = resolveFinalConfig(
+      req.modelsDir,
+      sessionLanguage,
+      currentLocalChoiceId,
     );
+    if (choice == null) {
+      if (throwIfMissing) {
+        throw StateError(
+          'no final ASR model downloaded for $sessionLanguage — onboarding '
+          'download must complete before entering the app',
+        );
+      }
+      debugPrint('no ASR model for $sessionLanguage, keeping the current one');
+      return;
+    }
+    final _FinalEngines eng;
+    try {
+      eng = _buildFinal(choice, req.modelsDir);
+    } on _NativeUnavailableError {
+      // Native library missing — keep downloaded model files intact.
+      if (throwIfMissing) rethrow;
+      return;
+    } catch (e) {
+      // Corrupt/truncated download — purge so the next launch re-downloads.
+      debugPrint('ASR model ${choice.id} failed to load; purging: $e');
+      purgeModelDir(req.modelsDir, choice.id);
+      if (throwIfMissing) rethrow;
+      return;
+    }
+    recognizer?.free();
+    punct?.free();
+    funasr?.close();
+    funasr = eng.funasr;
+    recognizer = eng.recognizer;
+    punct = eng.punct;
+    localEnginesBuilt = true;
   }
-  final _FinalEngines eng;
-  try {
-    eng = _buildFinal(choice, req.modelsDir);
-  } catch (e) {
-    // Corrupt/truncated download — purge so the next launch re-downloads.
-    debugPrint('ASR model ${choice.id} failed to load; purging: $e');
-    purgeModelDir(req.modelsDir, choice.id);
-    rethrow;
+
+  /// Client 工廠 — 回呼集中在此，任何建立路徑都必然回報狀態。
+  RemoteClient makeRemoteClient() => RemoteClient(
+        config: remoteCfg,
+        onUp: () => req.resultPort.send(const _RemoteStatus(true)),
+        onDown: () => req.resultPort.send(const _RemoteStatus(false)),
+      );
+  RemoteClient? remoteClient;
+  if (remoteCfg.isActive) {
+    // 遠端精修啟用 — 不預建本地引擎，失敗才惰性載入該語言的手機模型。
+    remoteClient = makeRemoteClient();
+  } else {
+    buildLocal(throwIfMissing: true);
   }
-  var funasr = eng.funasr;
-  var recognizer = eng.recognizer;
-  var punct = eng.punct;
   sherpa_onnx.OfflineSpeechDenoiser? denoiser;
   final denoiseLoad = Stopwatch()..start();
   if (kDenoiseMode == 'dpdfnet') {
@@ -1125,61 +1434,93 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
   denoiseLoad.stop();
   final receivePort = ReceivePort();
   req.readyPort.send(receivePort.sendPort);
+  if (remoteClient != null) {
+    unawaited(remoteClient.connect().then(
+      (ok) => req.resultPort.send(_RemoteStatus(ok)),
+    ));
+  }
 
-  receivePort.listen((message) {
+  await for (final message in receivePort) {
+    if (message is _RemoteCfgUpdate) {
+      remoteCfg = message.cfg;
+      if (!remoteCfg.isActive) {
+        remoteClient?.dispose();
+        remoteClient = null;
+        req.resultPort.send(const _RemoteStatus(false));
+        if (!localEnginesBuilt) buildLocal(throwIfMissing: false);
+        continue;
+      }
+      if (remoteClient == null) {
+        remoteClient = makeRemoteClient();
+      } else {
+        remoteClient.configure(remoteCfg);
+      }
+      await remoteClient.connect();
+      req.resultPort.send(_RemoteStatus(remoteClient.healthy));
+      continue;
+    }
     if (message is _Shutdown) {
+      remoteClient?.dispose();
       denoiser?.free();
       recognizer?.free();
       punct?.free();
       funasr?.close();
       req.resultPort.send(_WorkerBarrier(message.id));
       receivePort.close();
-      return;
+      break;
     }
     if (message is _WorkerBarrier) {
       req.resultPort.send(message);
-      return;
+      continue;
     }
     if (message is _RebuildFinal) {
-      // Settings change: rebuild with the new model/language. Isolate
-      // messages are processed sequentially, so no decode is in flight.
+      // Settings change: rebuild with the new model/language. Messages are
+      // strictly serialized by `await for`, so no decode is in flight.
       try {
-        final choice = resolveFinalConfig(
-          req.modelsDir,
-          message.language,
-          message.modelId,
-        );
-        if (choice == null) {
-          // Nothing usable on disk for the new language — keep the current
-          // recognizer until a download lands.
-          debugPrint(
-            'no ASR model for ${message.language}, keeping the current one',
-          );
-          return;
+        sessionLanguage = message.language;
+        currentLocalChoiceId = message.modelId;
+        if (!localEnginesBuilt && remoteCfg.isActive) {
+          // 遠端運作中尚未建本地引擎 — 僅記下新語言/模型，退回時再建。
+          continue;
         }
-        final _FinalEngines eng;
-        try {
-          eng = _buildFinal(choice, req.modelsDir);
-        } catch (e) {
-          // Corrupt files — purge so the download can be redone; keep the
-          // currently loaded recognizer serving the session.
-          debugPrint('ASR model ${choice.id} failed to load; purging: $e');
-          purgeModelDir(req.modelsDir, choice.id);
-          return;
-        }
-        recognizer?.free();
-        punct?.free();
-        funasr?.close();
-        funasr = eng.funasr;
-        recognizer = eng.recognizer;
-        punct = eng.punct;
+        buildLocal(throwIfMissing: false);
         debugPrint('ASR model switched: language=${message.language}');
       } catch (e, st) {
         debugPrint('Failed to switch ASR model: $e\n$st');
       }
-      return;
+      continue;
     }
-    if (message is! _AsrSegmentRequest) return;
+    if (message is! _AsrSegmentRequest) continue;
+    if (remoteCfg.isActive) {
+      // 遠端精修 — 逾時動態 3-10 秒（隨段落長度）；失敗退該語言本地模型並提示一次。
+      final dur = message.samples.length / message.sampleRate;
+      final timeout = Duration(
+          milliseconds: ((dur * 0.25 + 1.0).clamp(3.0, 10.0) * 1000).round());
+      final client = remoteClient;
+      if (client != null && !client.healthy) {
+        // 重試 — client 內建 3 秒冷卻節流；PC 後開也能自動恢復。
+        unawaited(client.connect());
+      }
+      if (client != null && client.healthy) {
+        final text =
+            await client.transcribe(message.samples, message.sampleRate,
+                timeout);
+        req.resultPort.send(_RemoteStatus(client.healthy));
+        if (text != null && text.isNotEmpty) {
+          debugPrint('REMOTE_PERF segment=${message.index} '
+              'audio=${dur.toStringAsFixed(1)}');
+          req.resultPort.send(_SegmentFound(message.index, text));
+          continue;
+        }
+      }
+      req.resultPort.send(const _RemoteFallback(RemoteFallbackKind.asr));
+      if (!localEnginesBuilt) {
+        buildLocal(throwIfMissing: false);
+        if (localEnginesBuilt) {
+          debugPrint('Remote unreachable — local fallback engines built');
+        }
+      }
+    }
     final wallWatch = Stopwatch()..start();
     var fallback = kDenoiseMode == 'dpdfnet' && denoiser == null;
     final samples = denoiser == null
@@ -1217,10 +1558,10 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
       } finally {
         logPerformance();
       }
-      return;
+      continue;
     }
     final r = recognizer;
-    if (r == null) return;
+    if (r == null) continue;
     try {
       final stream = r.createStream();
       stream.acceptWaveform(
@@ -1243,5 +1584,5 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
     } finally {
       logPerformance();
     }
-  });
+  }
 }

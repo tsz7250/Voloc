@@ -78,8 +78,7 @@ abstract class AppLocalizations {
   /// delegates.
   ///
   /// Returns a list of localizations delegates containing this delegate along with
-  /// GlobalMaterialLocalizations.delegate, GlobalCupertinoLocalizations.delegate,
-  /// and GlobalWidgetsLocalizations.delegate.
+  /// GlobalMaterialLocalizations.delegates.
   ///
   /// Additional delegates can be added by appending to this list in
   /// MaterialApp. This list does not have to be used at all if a custom list
@@ -87,9 +86,7 @@ abstract class AppLocalizations {
   static const List<LocalizationsDelegate<dynamic>> localizationsDelegates =
       <LocalizationsDelegate<dynamic>>[
         delegate,
-        GlobalMaterialLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
+        ...GlobalMaterialLocalizations.delegates,
       ];
 
   /// A list of this localizations delegate's supported locales.
@@ -439,7 +436,7 @@ abstract class AppLocalizations {
   /// No description provided for @sessionLanguageTooltip.
   ///
   /// In zh_Hant, this message translates to:
-  /// **'本次對話的語言與輸出文字'**
+  /// **'本次對話的轉錄語言'**
   String get sessionLanguageTooltip;
 
   /// No description provided for @sessionLanguage.
@@ -825,6 +822,228 @@ abstract class AppLocalizations {
   /// In zh_Hant, this message translates to:
   /// **'無法儲存對話，請重試'**
   String get conversationSaveFailed;
+
+  /// No description provided for @subtitleModeTitle.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'翻譯顯示'**
+  String get subtitleModeTitle;
+
+  /// No description provided for @subtitleModeSource.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'只要原文'**
+  String get subtitleModeSource;
+
+  /// No description provided for @subtitleModeBilingual.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'雙語對照'**
+  String get subtitleModeBilingual;
+
+  /// No description provided for @subtitleModeTranslation.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'只要譯文'**
+  String get subtitleModeTranslation;
+
+  /// No description provided for @subtitleAttribution.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'由 Google 地端翻譯技術提供'**
+  String get subtitleAttribution;
+
+  /// No description provided for @subtitleScriptTitle.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'繁簡'**
+  String get subtitleScriptTitle;
+
+  /// No description provided for @subtitleScriptTraditional.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'繁體'**
+  String get subtitleScriptTraditional;
+
+  /// No description provided for @subtitleScriptSimplified.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'簡體'**
+  String get subtitleScriptSimplified;
+
+  /// No description provided for @subtitlePackDownloading.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'正在下載翻譯語言包…'**
+  String get subtitlePackDownloading;
+
+  /// No description provided for @subtitlePackFailed.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'翻譯語言包下載失敗，請檢查網路'**
+  String get subtitlePackFailed;
+
+  /// No description provided for @subtitlePacksTitle.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'中英翻譯（地端）'**
+  String get subtitlePacksTitle;
+
+  /// No description provided for @subtitlePacksHint.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'錄音與閱讀時顯示即時翻譯；下載中英語言包（約 60MB）'**
+  String get subtitlePacksHint;
+
+  /// No description provided for @editTooltip.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'編輯'**
+  String get editTooltip;
+
+  /// No description provided for @readingTooltip.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'回到閱讀'**
+  String get readingTooltip;
+
+  /// No description provided for @subtitleSection.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'翻譯'**
+  String get subtitleSection;
+
+  /// No description provided for @defaultOutputScript.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'預設輸出文字'**
+  String get defaultOutputScript;
+
+  /// No description provided for @subtitleLiveTitle.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'錄音'**
+  String get subtitleLiveTitle;
+
+  /// No description provided for @subtitleReadingTitle.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'閱讀'**
+  String get subtitleReadingTitle;
+
+  /// No description provided for @remoteSection.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'區網電腦'**
+  String get remoteSection;
+
+  /// No description provided for @remoteHostLabel.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'電腦 IP'**
+  String get remoteHostLabel;
+
+  /// No description provided for @remotePortLabel.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'連接埠'**
+  String get remotePortLabel;
+
+  /// No description provided for @remoteTokenLabel.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'配對碼'**
+  String get remoteTokenLabel;
+
+  /// No description provided for @remoteTestAction.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'測試連線'**
+  String get remoteTestAction;
+
+  /// No description provided for @remoteTestOk.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'已連線'**
+  String get remoteTestOk;
+
+  /// No description provided for @remoteTestFail.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'連不上 — 請確認 IP 與伺服器已啟動'**
+  String get remoteTestFail;
+
+  /// No description provided for @remoteModelName.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'電腦模型'**
+  String get remoteModelName;
+
+  /// No description provided for @remoteModelHint.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'精修與預覽交給電腦；連不上自動退回手機'**
+  String get remoteModelHint;
+
+  /// No description provided for @remoteHint.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'在電腦啟動 Voloc 遠端伺服器後，填入 IP、連接埠與配對碼。'**
+  String get remoteHint;
+
+  /// No description provided for @remoteFallbackAsr.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'電腦連線中斷，改用手機本地模型'**
+  String get remoteFallbackAsr;
+
+  /// No description provided for @remoteFallbackTranslate.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'翻譯改用離線引擎'**
+  String get remoteFallbackTranslate;
+
+  /// No description provided for @remoteFallbackStream.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'預覽改用手機本地草稿'**
+  String get remoteFallbackStream;
+
+  /// No description provided for @remoteConnectAction.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'儲存並連線'**
+  String get remoteConnectAction;
+
+  /// No description provided for @localModelName.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'手機模型'**
+  String get localModelName;
+
+  /// No description provided for @remoteTesting.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'連線中…'**
+  String get remoteTesting;
+
+  /// No description provided for @fallbackLanguageTitle.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'離線備援語言'**
+  String get fallbackLanguageTitle;
+
+  /// No description provided for @fallbackLanguageHint.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'電腦模型自動辨識多語；離線退回手機或翻譯時使用此語言'**
+  String get fallbackLanguageHint;
+
+  /// No description provided for @chineseScriptTitle.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'中文繁簡'**
+  String get chineseScriptTitle;
 }
 
 class _AppLocalizationsDelegate

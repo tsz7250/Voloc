@@ -6,6 +6,8 @@ import 'asr_service.dart';
 import 'conversation_setup.dart'
     show languageValues, transcriptLanguageLabel;
 import 'l10n/app_localizations.dart';
+import 'remote_asr.dart';
+import 'translation_service.dart' show SubtitleMode;
 import 'ui_common.dart';
 
 /// Full-page settings, iOS-style: the main page shows grouped cards with the
@@ -103,6 +105,20 @@ class _SettingsPageState extends State<SettingsPage> {
                       valueTrailing(context, localeLabel(l10n)),
                   onTap: () => _open((_) => const LanguageSettingsPage()),
                 ),
+                ListenableBuilder(
+                  listenable: kSettings,
+                  builder: (context, _) => ListTile(
+                    leading: const Icon(Icons.text_fields),
+                    title: Text(l10n.chineseScriptTitle),
+                    trailing: valueTrailing(
+                      context,
+                      kSettings.chineseScript == 'traditional'
+                          ? l10n.subtitleScriptTraditional
+                          : l10n.subtitleScriptSimplified,
+                    ),
+                    onTap: () => _open((_) => const _ChineseScriptPage()),
+                  ),
+                ),
                 ListTile(
                   leading: const Icon(Icons.graphic_eq),
                   title: Text(l10n.defaultTranscriptLanguage),
@@ -110,6 +126,35 @@ class _SettingsPageState extends State<SettingsPage> {
                       transcriptLanguageLabel(l10n, _asr.defaultLanguage)),
                   onTap: () => _open(
                       (_) => _DefaultLanguagePage(asr: _asr)),
+                ),
+              ]),
+              sectionHeader(l10n.subtitleSection),
+              _card([
+                // The two-value summary lives in the subtitle (full row
+                // width) — long English labels would squeeze the title
+                // into vertical wrapping if stuffed into the trailing.
+                ListenableBuilder(
+                  listenable: kSettings,
+                  builder: (context, _) {
+                    final color =
+                        Theme.of(context).colorScheme.onSurfaceVariant;
+                    return ListTile(
+                      leading: const Icon(Icons.translate),
+                      title: Text(l10n.subtitleSection),
+                      subtitle: Text(
+                        [
+                          subtitleModeLabel(kSettings.subtitleMode, l10n),
+                          subtitleModeLabel(kSettings.readingMode, l10n),
+                        ].join('・'),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: color, fontSize: 13),
+                      ),
+                      trailing: Icon(Icons.chevron_right,
+                          size: 20, color: color),
+                      onTap: () => _open((_) => const _TranslationPage()),
+                    );
+                  },
                 ),
               ]),
               sectionHeader(l10n.modelsSection),
@@ -123,6 +168,8 @@ class _SettingsPageState extends State<SettingsPage> {
                         (_) => _ModelSettingsPage(asr: _asr, language: lang)),
                   ),
               ]),
+              sectionHeader(l10n.remoteSection),
+              const _RemotePcCard(),
             ],
           ),
         ),
@@ -161,6 +208,32 @@ class LanguageSettingsPage extends StatelessWidget {
   }
 }
 
+/// Sub-page: unified Chinese script (transcript, subtitle translation, export).
+class _ChineseScriptPage extends StatelessWidget {
+  const _ChineseScriptPage();
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    return Scaffold(
+      appBar: AppBar(title: Text(l10n.chineseScriptTitle)),
+      body: ListenableBuilder(
+        listenable: kSettings,
+        builder: (context, _) => RadioGroup<String>(
+          groupValue: kSettings.chineseScript,
+          onChanged: (v) => kSettings.setChineseScript(v!),
+          child: ListView(children: [
+            RadioListTile<String>(
+                value: 'simplified', title: Text(l10n.scriptSimplified)),
+            RadioListTile<String>(
+                value: 'traditional', title: Text(l10n.scriptTraditional)),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
 /// Sub-page: default transcript language for new conversations.
 class _DefaultLanguagePage extends StatelessWidget {
   final AsrService asr;
@@ -183,6 +256,53 @@ class _DefaultLanguagePage extends StatelessWidget {
                   title: Text(transcriptLanguageLabel(l10n, lang))),
           ]),
         ),
+      ),
+    );
+  }
+}
+
+/// Sub-page: translation display modes — live and reading.
+class _TranslationPage extends StatelessWidget {
+  const _TranslationPage();
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    Widget modeGroup(
+      String title,
+      SubtitleMode current,
+      ValueChanged<SubtitleMode> onSelect,
+    ) =>
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            sectionHeader(title),
+            RadioGroup<SubtitleMode>(
+              groupValue: current,
+              onChanged: (v) => onSelect(v!),
+              child: Column(
+                children: [
+                  for (final mode in SubtitleMode.values)
+                    RadioListTile<SubtitleMode>(
+                      value: mode,
+                      title: Text(subtitleModeLabel(mode, l10n)),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        );
+
+    return Scaffold(
+      appBar: AppBar(title: Text(l10n.subtitleSection)),
+      body: ListenableBuilder(
+        listenable: kSettings,
+        builder: (context, _) => ListView(children: [
+          modeGroup(l10n.subtitleLiveTitle, kSettings.subtitleMode,
+              kSettings.setSubtitleMode),
+          modeGroup(l10n.subtitleReadingTitle, kSettings.readingMode,
+              kSettings.setReadingMode),
+        ]),
       ),
     );
   }
@@ -313,7 +433,10 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> {
                     style: const TextStyle(fontSize: 12)),
               ),
               RadioGroup<String>(
-                groupValue: _asr.modelChoice[widget.language] ?? bundledId,
+                groupValue: () {
+                  final id = _asr.modelChoice[widget.language] ?? bundledId;
+                  return id == bundledId ? modelFor(widget.language)?.id : id;
+                }(),
                 onChanged: (v) => _asr.setModelChoice(widget.language, v!),
                 child: Column(
                   children: [
@@ -333,6 +456,162 @@ class _ModelSettingsPageState extends State<_ModelSettingsPage> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 區網電腦設定卡 — IP/埠/配對碼與按鍵連線測試。
+class _RemotePcCard extends StatefulWidget {
+  const _RemotePcCard();
+
+  @override
+  State<_RemotePcCard> createState() => _RemotePcCardState();
+}
+
+class _RemotePcCardState extends State<_RemotePcCard> {
+  late final TextEditingController _host;
+  late final TextEditingController _port;
+  late final TextEditingController _token;
+  bool _testing = false;
+  bool? _connected;
+  RemoteClient? _probe;
+
+  @override
+  void initState() {
+    super.initState();
+    _host = TextEditingController(text: kSettings.remoteHost);
+    _port = TextEditingController(text: '${kSettings.remotePort}');
+    _token = TextEditingController(text: kSettings.remoteToken);
+  }
+
+  @override
+  void dispose() {
+    _probe?.dispose();
+    _host.dispose();
+    _port.dispose();
+    _token.dispose();
+    super.dispose();
+  }
+
+  RemoteConfig get _cfg {
+    final host = _host.text.trim();
+    final port = int.tryParse(_port.text.trim()) ?? 8766;
+    final token = _token.text.trim();
+    final configured = host.isNotEmpty && token.isNotEmpty;
+    // 首次配對預設啟用；已配對時保留新增對話頁選好的偏好。
+    final enabled = configured &&
+        (!kSettings.remoteConfig.isConfigured || kSettings.remoteEnabled);
+    return RemoteConfig(
+      enabled: enabled,
+      host: host,
+      port: port,
+      token: token,
+    );
+  }
+
+  /// 儲存並以短生命週期 client 實測握手，即時顯示成敗。
+  Future<void> _save() async {
+    final cfg = _cfg;
+    await kSettings.setRemoteConfig(cfg);
+    _probe?.dispose();
+    _probe = null;
+    if (!cfg.isConfigured) {
+      if (mounted) setState(() => (_testing = false, _connected = null));
+      return;
+    }
+    if (mounted) setState(() => (_testing = true, _connected = null));
+    // 探測一律用 enabled: true，即使目前偏好選手機模型也能測試電腦連線。
+    final probeCfg = RemoteConfig(
+        enabled: true, host: cfg.host, port: cfg.port, token: cfg.token);
+    final client = RemoteClient(config: probeCfg);
+    _probe = client;
+    final ok = await client.connect();
+    client.dispose();
+    if (_probe == client) _probe = null;
+    if (mounted) {
+      setState(() {
+        _testing = false;
+        _connected = ok;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    return Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(children: [
+        if (_testing || _connected != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(children: [
+              if (_testing)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                Icon(
+                  _connected! ? Icons.computer_outlined : Icons.smartphone,
+                  size: 18,
+                  color: _connected!
+                      ? Theme.of(context).colorScheme.primary
+                      : Theme.of(context).colorScheme.outline,
+                ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  _testing
+                      ? l10n.remoteTesting
+                      : (_connected! ? l10n.remoteTestOk : l10n.remoteTestFail),
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: _testing
+                        ? Theme.of(context).colorScheme.onSurfaceVariant
+                        : (_connected!
+                            ? Theme.of(context).colorScheme.primary
+                            : Theme.of(context).colorScheme.error),
+                  ),
+                ),
+              ),
+            ]),
+          ),
+        Text(l10n.remoteHint, style: const TextStyle(fontSize: 12)),
+        const SizedBox(height: 8),
+        TextField(
+          controller: _host,
+          decoration: InputDecoration(labelText: l10n.remoteHostLabel),
+          keyboardType: TextInputType.url,
+          onSubmitted: (_) => _save(),
+        ),
+        const SizedBox(height: 8),
+        Row(children: [
+          Expanded(
+            child: TextField(
+              controller: _port,
+              decoration: InputDecoration(labelText: l10n.remotePortLabel),
+              keyboardType: TextInputType.number,
+              onSubmitted: (_) => _save(),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: TextField(
+              controller: _token,
+              decoration: InputDecoration(labelText: l10n.remoteTokenLabel),
+              keyboardType: TextInputType.number,
+              onSubmitted: (_) => _save(),
+            ),
+          ),
+        ]),
+        const SizedBox(height: 8),
+        FilledButton.tonal(
+          onPressed: _testing ? null : _save,
+          child: Text(l10n.remoteConnectAction),
+        ),
+      ]),
     );
   }
 }

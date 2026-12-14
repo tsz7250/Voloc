@@ -599,34 +599,19 @@ DraftPair draftConfigFor(DedicatedModel m, String dir) {
       offline: offlineConfigFor('wenet-ctc', p.join(dir, m.id)),
     );
   }
-  final sherpa_onnx.OnlineRecognizerConfig online;
-  if (m.kind == 'online-paraformer') {
-    online = sherpa_onnx.OnlineRecognizerConfig(
-      model: sherpa_onnx.OnlineModelConfig(
-        paraformer: sherpa_onnx.OnlineParaformerModelConfig(
-          encoder: p.join(dir, m.id, 'encoder.int8.onnx'),
-          decoder: p.join(dir, m.id, 'decoder.int8.onnx'),
-        ),
-        tokens: p.join(dir, m.id, 'tokens.txt'),
-        numThreads: 1,
+  final online = sherpa_onnx.OnlineRecognizerConfig(
+    model: sherpa_onnx.OnlineModelConfig(
+      transducer: sherpa_onnx.OnlineTransducerModelConfig(
+        encoder: p.join(dir, m.id, 'encoder.int8.onnx'),
+        decoder: p.join(dir, m.id, 'decoder.onnx'),
+        joiner: p.join(dir, m.id, 'joiner.int8.onnx'),
       ),
-      blankPenalty: m.blankPenalty,
-    );
-  } else {
-    online = sherpa_onnx.OnlineRecognizerConfig(
-      model: sherpa_onnx.OnlineModelConfig(
-        transducer: sherpa_onnx.OnlineTransducerModelConfig(
-          encoder: p.join(dir, m.id, 'encoder.int8.onnx'),
-          decoder: p.join(dir, m.id, 'decoder.onnx'),
-          joiner: p.join(dir, m.id, 'joiner.int8.onnx'),
-        ),
-        tokens: p.join(dir, m.id, 'tokens.txt'),
-        modelType: 'zipformer2',
-        numThreads: 1,
-      ),
-      blankPenalty: m.blankPenalty,
-    );
-  }
+      tokens: p.join(dir, m.id, 'tokens.txt'),
+      modelType: 'zipformer2',
+      numThreads: 1,
+    ),
+    blankPenalty: m.blankPenalty,
+  );
   return (online: online, offline: null);
 }
 
@@ -773,10 +758,16 @@ sherpa_onnx.OfflineRecognizerConfig offlineConfigFor(String kind, String dir,
 /// [id] is the resolved on-disk model directory — lets the engine purge a
 /// model whose files fail to load (corrupt download).
 /// [models] is injectable for tests.
-({sherpa_onnx.OfflineRecognizerConfig? config, bool selfPunctuating, bool funasr,
-      String id})?
-    resolveFinalConfig(String dir, String language, String modelId,
-        {List<DedicatedModel> models = dedicatedModels}) {
+typedef FinalConfigChoice = ({
+  sherpa_onnx.OfflineRecognizerConfig? config,
+  bool selfPunctuating,
+  bool funasr,
+  String id,
+});
+
+FinalConfigChoice? resolveFinalConfig(
+    String dir, String language, String modelId,
+    {List<DedicatedModel> models = dedicatedModels}) {
   DedicatedModel? pick;
   if (modelId != bundledId) {
     for (final m in models) {
@@ -805,7 +796,7 @@ sherpa_onnx.OfflineRecognizerConfig offlineConfigFor(String kind, String dir,
     config: pick.buildConfig(dir),
     selfPunctuating: pick.selfPunctuating,
     funasr: false,
-    id: pick.id
+    id: pick.id,
   );
 }
 

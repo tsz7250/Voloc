@@ -201,8 +201,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get jumpToLatest => 'Jump to latest';
 
   @override
-  String get sessionLanguageTooltip =>
-      'Language and output script for this conversation';
+  String get sessionLanguageTooltip => 'Language for this conversation';
 
   @override
   String get sessionLanguage => 'Transcript language (this conversation)';
@@ -418,4 +417,124 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get conversationSaveFailed => 'Could not save the conversation';
+
+  @override
+  String get subtitleModeTitle => 'Translation display';
+
+  @override
+  String get subtitleModeSource => 'Source only';
+
+  @override
+  String get subtitleModeBilingual => 'Bilingual';
+
+  @override
+  String get subtitleModeTranslation => 'Translation only';
+
+  @override
+  String get subtitleAttribution => 'Translation by Google on-device';
+
+  @override
+  String get subtitleScriptTitle => 'Script';
+
+  @override
+  String get subtitleScriptTraditional => 'Traditional';
+
+  @override
+  String get subtitleScriptSimplified => 'Simplified';
+
+  @override
+  String get subtitlePackDownloading =>
+      'Downloading translation language packs…';
+
+  @override
+  String get subtitlePackFailed =>
+      'Couldn\'t download the translation language packs';
+
+  @override
+  String get subtitlePacksTitle => 'Bilingual translation (on-device)';
+
+  @override
+  String get subtitlePacksHint =>
+      'Live translation while recording and reading; downloads the en/zh packs (~60MB)';
+
+  @override
+  String get editTooltip => 'Edit';
+
+  @override
+  String get readingTooltip => 'Back to reading';
+
+  @override
+  String get subtitleSection => 'Translations';
+
+  @override
+  String get defaultOutputScript => 'Default output script';
+
+  @override
+  String get subtitleLiveTitle => 'Recording';
+
+  @override
+  String get subtitleReadingTitle => 'Reading';
+
+  @override
+  String get remoteSection => 'LAN computer';
+
+  @override
+  String get remoteHostLabel => 'Computer IP';
+
+  @override
+  String get remotePortLabel => 'Port';
+
+  @override
+  String get remoteTokenLabel => 'Pairing code';
+
+  @override
+  String get remoteTestAction => 'Test connection';
+
+  @override
+  String get remoteTestOk => 'Connected';
+
+  @override
+  String get remoteTestFail =>
+      'Unreachable — check the IP and that the server is running';
+
+  @override
+  String get remoteModelName => 'PC model';
+
+  @override
+  String get remoteModelHint =>
+      'Refinement and preview run on the PC; falls back to on-device when unreachable';
+
+  @override
+  String get remoteHint =>
+      'Run the Voloc remote server on your PC, then fill in its IP, port and pairing code.';
+
+  @override
+  String get remoteFallbackAsr =>
+      'PC unreachable — switched to the on-device model';
+
+  @override
+  String get remoteFallbackTranslate =>
+      'Translation switched to the offline engine';
+
+  @override
+  String get remoteFallbackStream => 'Preview switched to the on-device draft';
+
+  @override
+  String get remoteConnectAction => 'Save & connect';
+
+  @override
+  String get localModelName => 'Phone model';
+
+  @override
+  String get remoteTesting => 'Connecting…';
+
+  @override
+  String get fallbackLanguageTitle => 'Offline fallback language';
+
+  @override
+  String get fallbackLanguageHint =>
+      'PC model auto-detects languages; used for offline fallback and translation direction';
+
+  @override
+  String get chineseScriptTitle => 'Chinese script';
 }

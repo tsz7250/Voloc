@@ -61,7 +61,6 @@ class ConversationTasks extends ChangeNotifier {
     }
     final engine = _createEngine()
       ..language = settings.language
-      ..script = settings.script
       ..modelsDir = settings.modelsDir
       ..modelChoice.addAll(settings.modelChoice);
     final task = ConversationTask._(this, engine, path);
@@ -126,20 +125,39 @@ class ConversationTasks extends ChangeNotifier {
 class ConversationTask extends ChangeNotifier {
   ConversationTask._(this.owner, this.engine, this.path) {
     if (path != null) {
-      final lines = _store
-          .readSync(path!)
-          .split('\n')
-          .where((line) => line.trim().isNotEmpty)
-          .toList();
+      final lines = _readLines(path!);
       final meta = _store.readMeta(path!);
       audioSeconds = meta.audioSeconds;
       engine.replaceTranscript(lines);
-      for (var i = 0; i < engine.finals.length; i++) {
-        engine.finals[i].start = i < meta.starts.length ? meta.starts[i] : null;
-      }
+      _applySidecars(meta.starts, _store.readTrans(path!));
     }
     engine.addListener(_onEngineUpdate);
   }
+
+  List<String> _readLines(String p) => _store
+      .readSync(p)
+      .split('\n')
+      .where((line) => line.trim().isNotEmpty)
+      .toList();
+
+  /// Fill [engine.finals] with the sidecar start times and translations;
+  /// restores the recorded conversation language so display-script OpenCC
+  /// and backfill direction match the original recording.
+  void _applySidecars(List<double?> starts, TranscriptTranslations trans) {
+    final lang = trans.language;
+    if (lang != null && lang.isNotEmpty) engine.language = lang;
+    for (var i = 0; i < engine.finals.length; i++) {
+      engine.finals[i].start = i < starts.length ? starts[i] : null;
+      final t = i < trans.translations.length ? trans.translations[i] : null;
+      if (t != null && t.isNotEmpty) engine.finals[i].translation = t;
+    }
+    unawaited(engine.convertSubtitleDisplays());
+  }
+
+  List<String?> _segmentTranslations(Iterable<FinalSegment> segments) => [
+        for (final s in segments)
+          s.translation.isEmpty ? null : s.translation,
+      ];
 
   final ConversationTasks owner;
   final AsrService engine;
@@ -160,6 +178,7 @@ class ConversationTask extends ChangeNotifier {
   Object? _saveError;
   String _lastSaved = '';
   List<double?> _lastStarts = [];
+  List<String?> _lastTranslations = [];
 
   bool get busy =>
       _recording ||
@@ -185,17 +204,12 @@ class ConversationTask extends ChangeNotifier {
     }
     path ??= await _store.saveLines(null, const []);
     final meta = _store.readMeta(path!);
-    final lines = _store
-        .readSync(path!)
-        .split('\n')
-        .where((line) => line.trim().isNotEmpty)
-        .toList();
+    final lines = _readLines(path!);
     engine.replaceTranscript(lines);
-    for (var i = 0; i < engine.finals.length; i++) {
-      engine.finals[i].start = i < meta.starts.length ? meta.starts[i] : null;
-    }
+    _applySidecars(meta.starts, _store.readTrans(path!));
     _lastSaved = lines.join('\n');
     _lastStarts = [for (final segment in engine.finals) segment.start];
+    _lastTranslations = _segmentTranslations(engine.finals);
     final file = File(TranscriptStore.pcmPath(path!));
     _offset = file.existsSync() ? file.lengthSync() : 0;
     _audio = file.openSync(mode: FileMode.append);
@@ -273,9 +287,15 @@ class ConversationTask extends ChangeNotifier {
     final lines = segments.map((s) => s.text).toList();
     final text = lines.join('\n');
     final starts = [for (final segment in segments) segment.start];
-    if (text == _lastSaved && listEquals(starts, _lastStarts)) return;
+    final translations = _segmentTranslations(segments);
+    if (text == _lastSaved &&
+        listEquals(starts, _lastStarts) &&
+        listEquals(translations, _lastTranslations)) {
+      return;
+    }
     _lastSaved = text;
     _lastStarts = starts;
+    _lastTranslations = translations;
     final savedPath = path!;
     _saves = _saves.then((_) async {
       await _store.saveLines(
@@ -293,10 +313,32 @@ class ConversationTask extends ChangeNotifier {
         audioSeconds: seconds,
         starts: starts,
       );
+      _store.writeTrans(
+        savedPath,
+        language: engine.language,
+        translations: translations,
+      );
       owner._changed();
     }).catchError((Object e) {
       _saveError = e;
     });
+  }
+
+  /// Rewrite the translation sidecar from the engine finals — the reading
+  /// view's backfill path (recording persists through [_persistFinals]).
+  /// Best-effort: the conversation may have been deleted mid-backfill.
+  void persistTranslations() {
+    final p = path;
+    if (p == null || busy) return;
+    try {
+      _store.writeTrans(
+        p,
+        language: engine.language,
+        translations: _segmentTranslations(engine.finals),
+      );
+    } catch (_) {
+      // File vanished (deleted concurrently) — nothing to persist.
+    }
   }
 
   Future<void> _run() async {
@@ -346,6 +388,7 @@ class ConversationTask extends ChangeNotifier {
         engine.acceptWaveform(tail);
       }
       await engine.flush();
+      await engine.translations.drained;
       _persistFinals();
       await _saves;
       if (_saveError != null) throw _saveError!;
@@ -366,19 +409,33 @@ class ConversationTask extends ChangeNotifier {
         path == null ? <String>[] : _store.readSync(path!).split('\n');
     final oldStarts =
         path == null ? <double?>[] : _store.readMeta(path!).starts;
+    final oldTrans = path == null
+        ? (language: null, translations: <String?>[])
+        : _store.readTrans(path!);
     final starts = [
       for (var i = 0; i < lines.length; i++)
         i < oldLines.length && i < oldStarts.length && lines[i] == oldLines[i]
             ? oldStarts[i]
             : null,
     ];
+    // Unchanged lines keep their stored translation; rewritten lines go
+    // null and are re-translated by the backfill below (mode permitting).
+    final translations = [
+      for (var i = 0; i < lines.length; i++)
+        i < oldLines.length &&
+                i < oldTrans.translations.length &&
+                lines[i] == oldLines[i]
+            ? oldTrans.translations[i]
+            : null,
+    ];
     final savedPath = await _store.saveLines(path, lines);
     _store.writeMeta(savedPath, audioSeconds: audioSeconds, starts: starts);
+    _store.writeTrans(savedPath,
+        language: engine.language, translations: translations);
     path = savedPath;
     engine.replaceTranscript(lines);
-    for (var i = 0; i < engine.finals.length; i++) {
-      engine.finals[i].start = starts[i];
-    }
+    _applySidecars(
+        starts, (language: engine.language, translations: translations));
     _changed();
   }
 

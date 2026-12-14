@@ -55,13 +55,19 @@ Directory? _iosFlutterAssetsDir() {
 
 /// Point [dst] at [srcFile] via a symlink, unless a usable entry is already
 /// there (an old full copy with matching size is kept — it works the same).
+/// Rebuilds stale symlinks when iOS changes the app bundle container UUID on
+/// app updates.
 void _symlinkOrSkip(File srcFile, String dst) {
   final type = FileSystemEntity.typeSync(dst, followLinks: false);
   if (type != FileSystemEntityType.notFound) {
-    if (type == FileSystemEntityType.link) return;
-    final f = File(dst);
-    if (f.existsSync() && f.lengthSync() == srcFile.lengthSync()) return;
-    f.deleteSync();
+    if (type == FileSystemEntityType.link) {
+      if (Link(dst).targetSync() == srcFile.path) return;
+      Link(dst).deleteSync();
+    } else {
+      final f = File(dst);
+      if (f.existsSync() && f.lengthSync() == srcFile.lengthSync()) return;
+      f.deleteSync();
+    }
   }
-  Link(dst).create(srcFile.path, recursive: true);
+  Link(dst).createSync(srcFile.path, recursive: true);
 }

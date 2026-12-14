@@ -67,10 +67,7 @@ class SpeechDotVad {
   void stop() {
     _vadPort?.send(const _DotStop());
     _vadPort = null;
-    // The port stays open so the shutdown is actually delivered — the
-    // isolate frees its VAD and exits on its own; the port is reclaimed
-    // with this object. Closing it here would drop the shutdown message
-    // and leak the model instance.
+    _port?.close();
     _port = null;
     if (!_speech.isClosed) _speech.close();
   }
@@ -112,6 +109,10 @@ Future<void> _entry(_DotInit req) async {
     }
     for (final window in pcmWindows(message, pending)) {
       vad.acceptWaveform(window);
+      // Drain completed segments so native RAM does not grow across long recordings.
+      while (!vad.isEmpty()) {
+        vad.pop();
+      }
     }
     final detected = vad.isDetected();
     if (detected != lastDetected) {

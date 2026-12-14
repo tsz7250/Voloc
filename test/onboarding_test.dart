@@ -110,6 +110,18 @@ void main() {
     expect(prefs.getString(OnboardingPage.donePref), '1');
     expect(find.text('歡迎使用 Voloc'), findsNothing);
   });
+
+  testWidgets('ticking only translation packs updates summary and CTA button',
+      (tester) async {
+    await pumpPage(tester, asr: _SkippingAsr());
+    expect(find.text('開始使用'), findsOneWidget);
+
+    await tester.tap(find.text('中英翻譯（地端）'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('下載並開始'), findsOneWidget);
+    expect(find.textContaining('將下載：'), findsOneWidget);
+  });
 }
 
 /// Stubs that keep the wizard's download flow off the platform channels:

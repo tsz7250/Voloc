@@ -6,14 +6,16 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:record/record.dart';
 
+import 'app_settings.dart';
 import 'asr_service.dart';
+import 'remote_asr.dart' show RemoteConfig, RemoteFallbackKind;
 import 'asr_models.dart' show kDenoiseMode;
 import 'conversation_tasks.dart';
 import 'ios_pcm_recorder.dart';
 import 'conversation_setup.dart' show languageValues, transcriptLanguageLabel;
 import 'l10n/app_localizations.dart';
-import 'settings_page.dart';
 import 'speech_dot_vad.dart';
+import 'translation_service.dart' show SubtitleMode;
 import 'ui_common.dart';
 
 /// Live recording page for one conversation. While recording, the transcript
@@ -56,6 +58,17 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
   bool _wasAtBottom = true;
   String? get _savePath => _task.path;
   bool _toggling = false;
+  // Idle view: the segmented reading view is the default; the document
+  // editor is one edit-button press away.
+  bool _editing = false;
+  // Reading-view backfill progress: null while idle, else 0..1 — drives
+  // the thin progress bar and the '…' placeholders on untranslated lines.
+  bool _backfilling = false;
+  double? _backfillProgress;
+  bool _wasBusy = false;
+  SubtitleMode _lastLiveMode = kSettings.subtitleMode;
+  SubtitleMode _lastReadingMode = kSettings.readingMode;
+  RemoteConfig _lastRemoteConfig = kSettings.remoteConfig;
   Future<void>? _stopping;
   // Document editor (idle mode): the whole transcript is one field.
   final TextEditingController _docCtrl = TextEditingController();
@@ -77,9 +90,13 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     super.initState();
     _task =
         ConversationTasks.forService(widget.asr).open(path: widget.initialPath);
+    _wasBusy = _task.busy;
     _task.addListener(_onEngineUpdate);
+    _asr.addListener(_onEngineUpdate);
+    kSettings.addListener(_onSettingsChanged);
     _docFocus.addListener(_onDocFocus);
     _mirrorDoc();
+    unawaited(_backfillReading());
   }
 
   /// Nothing decoding, nothing unsaved — safe to write the whole document.
@@ -87,8 +104,42 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
 
   void _onEngineUpdate() {
     if (_wasAtBottom) _scrollToEnd();
-    if (!_recording && !_docDirty) _mirrorDoc();
+    if (!_recording && _editing && !_docDirty) _mirrorDoc();
+    final finished = _wasBusy && !_task.busy;
+    _wasBusy = _task.busy;
     setState(() {});
+    // 遠端退回本地 — 一次性提示（kind 已由 engine 去重）。
+    final notice = _asr.remoteFallback;
+    if (notice != null && mounted) {
+      _asr.remoteFallback = null;
+      final l10n = AppLocalizations.of(context)!;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(switch (notice) {
+          RemoteFallbackKind.translate => l10n.remoteFallbackTranslate,
+          RemoteFallbackKind.stream => l10n.remoteFallbackStream,
+          RemoteFallbackKind.asr => l10n.remoteFallbackAsr,
+        }),
+        duration: const Duration(seconds: 3),
+      ));
+    }
+    if (finished && !_recording) unawaited(_backfillReading());
+  }
+
+  void _onSettingsChanged() {
+    final liveChanged = kSettings.subtitleMode != _lastLiveMode;
+    final readingChanged = kSettings.readingMode != _lastReadingMode;
+    final remoteChanged = kSettings.remoteConfig != _lastRemoteConfig;
+    _lastLiveMode = kSettings.subtitleMode;
+    _lastReadingMode = kSettings.readingMode;
+    _lastRemoteConfig = kSettings.remoteConfig;
+    if (!liveChanged && !readingChanged && !remoteChanged) return;
+    if (mounted) setState(() {});
+    if (liveChanged && _recording && kSettings.subtitleMode != SubtitleMode.source) {
+      unawaited(_asr.backfillTranslations());
+    }
+    if (readingChanged && !_recording && !_task.busy) {
+      unawaited(_backfillReading());
+    }
   }
 
   // The idle document mirrors the engine text until the user edits it —
@@ -179,6 +230,125 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
       _scroll.position.maxScrollExtent,
       duration: const Duration(milliseconds: 250),
       curve: Curves.easeOutCubic,
+    );
+  }
+
+  // ── Subtitle translation UI ──
+
+  /// Backfill missing subtitles for the reading view and persist them.
+  /// No-op in source mode and for empty transcripts — a fresh conversation
+  /// must not trigger the one-time language-pack download.
+  Future<void> _backfillReading() async {
+    if (kSettings.readingMode == SubtitleMode.source) return;
+    if (_asr.finals.isEmpty || _task.busy || _backfilling) return;
+    setState(() {
+      _backfilling = true;
+      _backfillProgress = 0;
+    });
+    try {
+      await _asr.backfillTranslations(
+        reading: true,
+        onProgress: (done, total) {
+          if (!mounted) return;
+          setState(() => _backfillProgress = total == 0 ? null : done / total);
+        },
+      );
+      // The page may have been popped (or the conversation deleted) while
+      // the backfill ran — never write the sidecar from a dead state.
+      if (!mounted) return;
+      _task.persistTranslations();
+    } finally {
+      if (mounted) {
+        setState(() {
+          _backfilling = false;
+          _backfillProgress = null;
+        });
+      }
+    }
+  }
+
+  /// Download the subtitle language packs behind a progress dialog (the
+  /// plugin exposes no per-byte progress). Failures surface as a snackbar;
+  /// translations fail soft either way.
+  Future<void> _ensureSubtitlePacks() async {
+    if (widget.asr.translations.packsReady) return;
+    final l10n = AppLocalizations.of(context)!;
+    unawaited(showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(children: [
+            const CircularProgressIndicator(),
+            const SizedBox(width: 20),
+            Expanded(child: Text(l10n.subtitlePackDownloading)),
+          ]),
+        ),
+      ),
+    ));
+    Object? failure;
+    try {
+      await widget.asr.translations.ensurePacks();
+    } catch (e) {
+      failure = e;
+    }
+    if (!mounted) return;
+    Navigator.of(context, rootNavigator: true).pop();
+    if (failure != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.subtitlePackFailed)),
+      );
+    }
+  }
+
+  /// The AppBar subtitle-mode action: live mode while recording, reading
+  /// mode otherwise — two independent preferences, one icon. The mode
+  /// renders at once (setState before the pack download and backfill).
+  Future<void> _showSubtitleMode() async {
+    final l10n = AppLocalizations.of(context)!;
+    final live = _recording;
+    await showSubtitleModeSheet(
+      context,
+      title: l10n.subtitleModeTitle,
+      current: live ? kSettings.subtitleMode : kSettings.readingMode,
+      onSelect: (mode) async {
+        // Update _last* before notifying kSettings so _onSettingsChanged does
+        // not double-trigger backfill ahead of _ensureSubtitlePacks.
+        if (live) {
+          _lastLiveMode = mode;
+          await kSettings.setSubtitleMode(mode);
+        } else {
+          _lastReadingMode = mode;
+          await kSettings.setReadingMode(mode);
+        }
+        if (mounted) setState(() {});
+        if (mode != SubtitleMode.source) await _ensureSubtitlePacks();
+        if (live) {
+          unawaited(_asr.backfillTranslations());
+        } else {
+          unawaited(_backfillReading());
+        }
+      },
+    );
+    if (mounted) setState(() {});
+  }
+
+  /// Source text row of one transcript line — the live view's original
+  /// styling, extracted so subtitle rows can compose with it.
+  Widget _sourceLine(String text, {bool italic = false, bool pending = false}) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Text(
+        pending ? '…' : text,
+        style: TextStyle(
+          fontSize: 17,
+          height: 1.5,
+          fontStyle: italic ? FontStyle.italic : null,
+          color: pending || italic ? scheme.onSurfaceVariant : scheme.onSurface,
+        ),
+      ),
     );
   }
 
@@ -306,6 +476,9 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
         if (mounted) setState(() => _recording = false);
       }
     }
+    // If pass 2 is already idle, backfill immediately; otherwise
+    // _onEngineUpdate triggers it once flushing finishes.
+    if (!_task.busy) unawaited(_backfillReading());
   }
 
   String get _title =>
@@ -318,9 +491,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
 
   String _quickPickerLabel(AppLocalizations l10n) {
     if (_asr.language == 'en') return 'EN';
-    final short = _asr.language == 'zh' ? l10n.langZhShort : l10n.langYueShort;
-    return '$short'
-        '・${_asr.script == 'traditional' ? l10n.scriptShortTraditional : l10n.scriptShortSimplified}';
+    return _asr.language == 'zh' ? l10n.langZhShort : l10n.langYueShort;
   }
 
   Future<void> _showQuickPicker() async {
@@ -339,6 +510,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     _ticker?.cancel();
     _micSub?.cancel();
     _dotSub?.cancel();
+    _asr.removeListener(_onEngineUpdate);
     _dotVad?.stop();
     _dotVad = null;
     if (Platform.isIOS) {
@@ -350,6 +522,7 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     _docFocus.dispose();
     _recorder.dispose();
     _scroll.dispose();
+    kSettings.removeListener(_onSettingsChanged);
     _task.removeListener(_onEngineUpdate);
     _task.detach();
     super.dispose();
@@ -448,16 +621,27 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
             onPressed: _task.busy ? null : _showQuickPicker,
           ),
           IconButton(
-            icon: const Icon(Icons.settings_outlined),
-            tooltip: l10n.settings,
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => SettingsPage(asr: widget.asr),
-                ),
-              );
-            },
+            icon: const Icon(Icons.translate_rounded),
+            tooltip: l10n.subtitleModeTitle,
+            onPressed: _showSubtitleMode,
           ),
+          if (!_recording)
+            IconButton(
+              icon: Icon(_editing
+                  ? Icons.check_rounded
+                  : Icons.edit_outlined),
+              tooltip: _editing ? l10n.readingTooltip : l10n.editTooltip,
+              onPressed: () async {
+                if (_editing) {
+                  if (!await _commitDoc()) return;
+                  if (mounted) setState(() => _editing = false);
+                  unawaited(_backfillReading());
+                } else {
+                  _mirrorDoc();
+                  setState(() => _editing = true);
+                }
+              },
+            ),
           if (_savePath != null)
             IconButton(
               icon: const Icon(Icons.share_outlined),
@@ -494,32 +678,32 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                     Expanded(
                       child: _recording
                           ? _liveTranscript()
-                          : TextField(
-                              controller: _docCtrl,
-                              focusNode: _docFocus,
-                              readOnly: !_transcriptQuiet,
-                              maxLines: null,
-                              expands: true,
-                              keyboardType: TextInputType.multiline,
-                              textAlignVertical: TextAlignVertical.top,
-                              style: const TextStyle(fontSize: 17, height: 1.5),
-                              onChanged: (_) => _docDirty = true,
-                              decoration: InputDecoration(
-                                hintText: l10n.docHint,
-                                border: InputBorder.none,
-                                contentPadding: const EdgeInsets.all(16),
-                              ),
-                            ),
+                          : _editing
+                              ? TextField(
+                                  controller: _docCtrl,
+                                  focusNode: _docFocus,
+                                  readOnly: !_transcriptQuiet,
+                                  maxLines: null,
+                                  expands: true,
+                                  keyboardType: TextInputType.multiline,
+                                  textAlignVertical: TextAlignVertical.top,
+                                  style: const TextStyle(
+                                      fontSize: 17, height: 1.5),
+                                  onChanged: (_) => _docDirty = true,
+                                  decoration: InputDecoration(
+                                    hintText: l10n.docHint,
+                                    border: InputBorder.none,
+                                    contentPadding:
+                                        const EdgeInsets.all(16),
+                                  ),
+                                )
+                              : _readingTranscript(),
                     ),
                     SafeArea(
                       child: Padding(
                         padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                         child: Center(
-                          child: _MicButton(
-                            recording: _recording,
-                            busy: _toggling || (!_recording && _task.busy),
-                            onTap: _toggle,
-                          ),
+                          child: _buildMicButton(l10n),
                         ),
                       ),
                     ),
@@ -530,11 +714,37 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     );
   }
 
-  /// Live view while recording: finalized segments plus the draft line.
-  /// A jump-to-latest button appears when the user has scrolled away from
-  /// the bottom; tapping it resumes auto-follow.
-  Widget _liveTranscript() {
-    final scheme = Theme.of(context).colorScheme;
+  /// Mic button with a zero-height-cost bottom-right model badge when a LAN
+  /// PC is configured: active sessions report live connection state, idle
+  /// sessions preview the selected preference.
+  Widget _buildMicButton(AppLocalizations l10n) {
+    final cfg = kSettings.remoteConfig;
+    final active = _recording || _task.busy;
+    final usingPc =
+        active ? (cfg.isActive && _asr.remoteConnected == true) : cfg.isActive;
+    final tooltip = !cfg.isActive
+        ? l10n.localModelName
+        : usingPc
+            ? l10n.remoteModelName
+            : (_asr.remoteConnected == null
+                ? l10n.remoteTesting
+                : l10n.remoteTestFail);
+    return _MicButton(
+      recording: _recording,
+      busy: _toggling || (!_recording && _task.busy),
+      showModelBadge: cfg.isConfigured,
+      usingPc: usingPc,
+      badgeTooltip: tooltip,
+      onTap: _toggle,
+    );
+  }
+
+  /// Scrollable transcript list shell shared by the live and reading views:
+  /// user-scroll detection + jump-to-latest FAB when scrolled up.
+  Widget _transcriptList({
+    required int itemCount,
+    required IndexedWidgetBuilder itemBuilder,
+  }) {
     return NotificationListener<UserScrollNotification>(
       onNotification: (n) {
         _onUserScroll(n);
@@ -545,54 +755,8 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
           ListView.builder(
             controller: _scroll,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            itemCount: _asr.finals.length + (_asr.draft.isEmpty ? 0 : 1),
-            itemBuilder: (context, i) {
-              if (i < _asr.finals.length) {
-                final seg = _asr.finals[i];
-                // Pass 2 still decoding: show the draft preview in place — the
-                // text never vanishes at a cut, it upgrades to the final result.
-                if (seg.decoding) {
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: Text(
-                      seg.text,
-                      style: TextStyle(
-                        fontSize: 17,
-                        height: 1.5,
-                        fontStyle: FontStyle.italic,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  );
-                }
-                final pending = seg.text.isEmpty;
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: Text(
-                    pending ? '…' : seg.text,
-                    style: TextStyle(
-                      fontSize: 17,
-                      height: 1.5,
-                      color:
-                          pending ? scheme.onSurfaceVariant : scheme.onSurface,
-                    ),
-                  ),
-                );
-              }
-              // Draft line (pass 1, unpunctuated).
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Text(
-                  _asr.draft,
-                  style: TextStyle(
-                    fontSize: 17,
-                    height: 1.5,
-                    fontStyle: FontStyle.italic,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-              );
-            },
+            itemCount: itemCount,
+            itemBuilder: itemBuilder,
           ),
           if (!_wasAtBottom)
             Positioned(
@@ -610,6 +774,125 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
             ),
         ],
       ),
+    );
+  }
+
+  /// Live view while recording: finalized segments plus the draft line,
+  /// each with its subtitle row per the live display mode.
+  Widget _liveTranscript() {
+    return _transcriptList(
+      itemCount: _asr.finals.length + (_asr.draft.isEmpty ? 0 : 1),
+      itemBuilder: (context, i) {
+        final mode = kSettings.subtitleMode;
+        final subs = mode != SubtitleMode.source;
+        if (i < _asr.finals.length) {
+          final seg = _asr.finals[i];
+          // Pass 2 still decoding: show the draft preview in place — the
+          // text never vanishes at a cut, it upgrades to the final result.
+          if (seg.decoding) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (mode != SubtitleMode.translation)
+                  _sourceLine(seg.text, italic: true),
+                if (subs) subtitleLine(context, '', pending: true),
+              ],
+            );
+          }
+          final pending = seg.text.isEmpty;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (mode != SubtitleMode.translation)
+                _sourceLine(seg.text, pending: pending),
+              if (subs &&
+                  (mode == SubtitleMode.translation ||
+                      seg.translationDisplay.isNotEmpty ||
+                      seg.translating))
+                subtitleLine(
+                  context,
+                  seg.translationDisplay,
+                  pending: seg.translating,
+                ),
+            ],
+          );
+        }
+        // Draft line (pass 1, unpunctuated) plus its subtitle.
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (mode != SubtitleMode.translation)
+              _sourceLine(_asr.draft, italic: true),
+            if (subs)
+              subtitleLine(
+                context,
+                _asr.draftTranslation,
+                pending: _asr.draftTranslating,
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// Reading view while not recording: the finalized segments per the
+  /// reading display mode. Data comes from the engine finals (loaded from
+  /// the file when the task opened — no ASR engine runs); missing
+  /// subtitles backfill through [_backfillReading]. In translation-only
+  /// mode lines without a translation collapse — switch modes to read the
+  /// source.
+  Widget _readingTranscript() {
+    final mode = kSettings.readingMode;
+    return Column(
+      children: [
+        if (_backfilling)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: RoundedProgress(value: _backfillProgress),
+          ),
+        Expanded(
+          child: _transcriptList(
+            itemCount: _asr.finals.length,
+            itemBuilder: (context, i) {
+              final seg = _asr.finals[i];
+              if (mode == SubtitleMode.translation) {
+                // Lines without a translation hold '…' while the backfill
+                // reaches them; they collapse only when the backfill
+                // finished without producing one.
+                final pending = seg.translationDisplay.isEmpty &&
+                    (seg.decoding || seg.translating || _backfilling);
+                return subtitleLine(
+                  context,
+                  seg.translationDisplay,
+                  pending: pending,
+                );
+              }
+              final subPending = seg.translating ||
+                  (_backfilling && seg.translationDisplay.isEmpty);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _sourceLine(
+                    seg.text,
+                    pending: seg.text.isEmpty || seg.decoding,
+                  ),
+                  // Source mode renders the source line only — the stored
+                  // translations stay put for the other modes.
+                  if (mode == SubtitleMode.bilingual &&
+                      (seg.translating ||
+                          seg.translationDisplay.isNotEmpty ||
+                          subPending))
+                    subtitleLine(
+                      context,
+                      seg.translationDisplay,
+                      pending: subPending,
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ],
     );
   }
 }
@@ -647,7 +930,6 @@ class _QuickPickerSheetState extends State<_QuickPickerSheet> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    final en = _asr.language == 'en';
     return SafeArea(
       child: ConstrainedBox(
         constraints: BoxConstraints(
@@ -682,23 +964,6 @@ class _QuickPickerSheetState extends State<_QuickPickerSheet> {
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                child: Text(
-                  l10n.sessionScript,
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              if (en)
-                ScriptPicker(value: null)
-              else
-                ScriptPicker(
-                  value: _asr.script,
-                  onChanged: (v) => _asr.setSessionScript(v!),
-                ),
-              Padding(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                 child: Text(
                   l10n.sessionOnlyHint,
@@ -719,11 +984,17 @@ class _QuickPickerSheetState extends State<_QuickPickerSheet> {
 class _MicButton extends StatefulWidget {
   final bool recording;
   final bool busy;
+  final bool showModelBadge;
+  final bool usingPc;
+  final String? badgeTooltip;
   final VoidCallback onTap;
 
   const _MicButton({
     required this.recording,
     required this.busy,
+    this.showModelBadge = false,
+    this.usingPc = false,
+    this.badgeTooltip,
     required this.onTap,
   });
 
@@ -821,6 +1092,34 @@ class _MicButtonState extends State<_MicButton>
                         : scheme.onPrimaryContainer,
                   ),
           ),
+          if (widget.showModelBadge)
+            Positioned(
+              right: -2,
+              bottom: -2,
+              child: Tooltip(
+                message: widget.badgeTooltip ?? '',
+                child: Container(
+                  width: 22,
+                  height: 22,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: widget.usingPc
+                        ? scheme.primary
+                        : scheme.surfaceContainerHighest,
+                    border: Border.all(color: scheme.surface, width: 2),
+                  ),
+                  child: Icon(
+                    widget.usingPc
+                        ? Icons.computer_outlined
+                        : Icons.smartphone,
+                    size: 12,
+                    color: widget.usingPc
+                        ? scheme.onPrimary
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );

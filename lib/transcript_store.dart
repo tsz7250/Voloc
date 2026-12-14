@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'translation_service.dart' show SubtitleMode, TranslationService;
+
 /// A conversation in the list: file path, display title derived from the
 /// file name (or a rename), full text (drives preview / word count / search)
 /// and its date (filename timestamp when present, else file mtime).
@@ -18,6 +20,12 @@ typedef ConversationEntry = ({
 /// resume time base for segment tags) and one start time per transcript
 /// line (null = untagged line).
 typedef TranscriptMeta = ({double audioSeconds, List<double?> starts});
+
+/// Translation sidecar: the session language the translations came from
+/// (drives display-script conversion at render time) plus one subtitle
+/// translation per transcript line (null = none, raw simplified form for
+/// Chinese — display conversion happens per the subtitle script setting).
+typedef TranscriptTranslations = ({String? language, List<String?> translations});
 
 /// File-backed conversation storage: one plain-text file per conversation in
 /// the app documents directory. Lines map 1:1 to transcript segments — the
@@ -77,11 +85,13 @@ class TranscriptStore {
   String readSync(String path) => File(path).readAsStringSync();
 
   /// Sidecar paths: compressed audio (AAC-ADTS, byte-appendable across
-  /// sessions) and the JSON meta file. The `.times` extension keeps the
-  /// sidecar out of [list] (which only lists .txt).
+  /// sessions), the JSON meta file and the JSON translation sidecar. The
+  /// `.times` / `.trans` extensions keep the sidecars out of [list] (which
+  /// only lists .txt).
   static String audioPath(String txtPath) => p.setExtension(txtPath, '.aac');
   static String pcmPath(String txtPath) => p.setExtension(txtPath, '.pcm');
   static String metaPath(String txtPath) => p.setExtension(txtPath, '.times');
+  static String transPath(String txtPath) => p.setExtension(txtPath, '.trans');
 
   /// Read the sidecar meta; missing or corrupt file → empty meta.
   TranscriptMeta readMeta(String txtPath) {
@@ -109,12 +119,74 @@ class TranscriptStore {
     }));
   }
 
-  /// Append one segment start time (null = untagged line), keeping the
-  /// starts list aligned with the txt lines.
-  void appendStart(String txtPath, double? start) {
-    final meta = readMeta(txtPath);
-    writeMeta(txtPath,
-        audioSeconds: meta.audioSeconds, starts: [...meta.starts, start]);
+  /// Read the translation sidecar; missing or corrupt file → empty meta.
+  TranscriptTranslations readTrans(String txtPath) {
+    try {
+      final f = File(transPath(txtPath));
+      if (!f.existsSync()) {
+        return (language: null, translations: <String?>[]);
+      }
+      final map = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+      return (
+        language: map['lang'] as String?,
+        translations: <String?>[
+          for (final v in (map['translations'] as List? ?? const []))
+            v == null ? null : v as String,
+        ],
+      );
+    } catch (_) {
+      return (language: null, translations: <String?>[]);
+    }
+  }
+
+  /// Rewrite the whole translation sidecar ([translations] stays aligned
+  /// with the txt lines).
+  void writeTrans(String txtPath,
+      {required String? language, required List<String?> translations}) {
+    File(transPath(txtPath)).writeAsStringSync(jsonEncode({
+      'lang': language,
+      'translations': translations,
+    }));
+  }
+
+  /// Lines for exporting one conversation per [mode]: `(main lines, extra)`.
+  /// Raw translations from the `.trans` sidecar convert per [script]; lines
+  /// without a translation fall back to the source line in translation mode.
+  Future<(List<String>, List<String?>)> readExportLines(
+    String txtPath,
+    SubtitleMode mode, {
+    String script = 'simplified',
+  }) async {
+    final lines = File(txtPath)
+        .readAsStringSync()
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    if (mode == SubtitleMode.source) {
+      return (lines, const <String?>[]);
+    }
+    final trans = readTrans(txtPath);
+    final subs = <String?>[];
+    for (var i = 0; i < lines.length; i++) {
+      final t = i < trans.translations.length ? trans.translations[i] : null;
+      if (t == null || t.isEmpty) {
+        subs.add(null);
+      } else {
+        subs.add(await TranslationService.displayTranslation(
+          t,
+          language: trans.language ?? '',
+          script: script,
+        ));
+      }
+    }
+    if (mode == SubtitleMode.translation) {
+      return (
+        [for (var i = 0; i < lines.length; i++) subs[i] ?? lines[i]],
+        const <String?>[],
+      );
+    }
+    return (lines, subs);
   }
 
   /// Update the saved audio duration (called when a recording session ends).
@@ -140,6 +212,7 @@ class TranscriptStore {
     _deleteSidecar(audioPath(path));
     _deleteSidecar(pcmPath(path));
     _deleteSidecar(metaPath(path));
+    _deleteSidecar(transPath(path));
   }
 
   /// Rename a conversation file. [newTitle] is sanitized to legal filename
@@ -160,6 +233,7 @@ class TranscriptStore {
     _renameSidecar(audioPath(path), audioPath(target));
     _renameSidecar(pcmPath(path), pcmPath(target));
     _renameSidecar(metaPath(path), metaPath(target));
+    _renameSidecar(transPath(path), transPath(target));
   }
 
   /// Replace the whole conversation content with [lines]; creates the file
@@ -184,17 +258,22 @@ class TranscriptStore {
   /// [_contentCache]).
   Future<List<ConversationEntry>> list() async {
     final dir = await _transcriptsDir();
-    final files = dir
+    final stamped = <(File, FileStat)>[];
+    for (final f in dir
         .listSync()
         .whereType<File>()
-        .where((f) => f.path.endsWith('.txt'))
-        .toList()
-      ..sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
+        .where((f) => f.path.endsWith('.txt'))) {
+      try {
+        stamped.add((f, f.statSync()));
+      } catch (_) {
+        // File vanished mid-listing — skip it.
+      }
+    }
+    stamped.sort((a, b) => b.$2.modified.compareTo(a.$2.modified));
     final out = <ConversationEntry>[];
     final fresh = <String, (DateTime, int, String)>{};
-    for (final f in files) {
+    for (final (f, stat) in stamped) {
       try {
-        final stat = f.statSync();
         final cached = _contentCache[f.path];
         final String content;
         if (cached != null &&
@@ -259,10 +338,24 @@ String formatTimestamp(double seconds) {
 }
 
 /// Zip transcript lines with their segment start times; lines without a
-/// time stay plain.
-String buildTimedText(List<String> lines, List<double?> starts) => [
-      for (var i = 0; i < lines.length; i++)
-        i < starts.length && starts[i] != null
-            ? '[${formatTimestamp(starts[i]!)}] ${lines[i]}'
-            : lines[i]
-    ].join('\n');
+/// time stay plain. [extra] adds a continuation line under each entry,
+/// indented to align under the text (bilingual exports).
+String buildTimedText(List<String> lines, List<double?> starts,
+    {List<String?>? extra}) {
+  final out = <String>[];
+  for (var i = 0; i < lines.length; i++) {
+    final tagged = i < starts.length && starts[i] != null;
+    final tag = tagged ? '[${formatTimestamp(starts[i]!)}] ' : '';
+    out.add('$tag${lines[i]}');
+    final continuation = extra == null ||
+            i >= extra.length ||
+            extra[i] == null ||
+            extra[i]!.isEmpty
+        ? null
+        : extra[i]!;
+    if (continuation != null) {
+      out.add('${' ' * tag.length}$continuation');
+    }
+  }
+  return out.join('\n');
+}

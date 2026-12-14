@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:voloc/asr_service.dart';
 
 class FakeAsr extends AsrService {
-  FakeAsr() : super(sessionWorker: true);
+  FakeAsr({super.translations}) : super(sessionWorker: true);
 
   int initializations = 0;
   int flushes = 0;

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'app_settings.dart';
 import 'asr_models.dart';
 import 'asr_service.dart';
 import 'l10n/app_localizations.dart';
@@ -36,7 +37,9 @@ class ConversationSetupPage extends StatefulWidget {
 
 class _ConversationSetupPageState extends State<ConversationSetupPage> {
   late String _language = widget.asr.defaultLanguage;
-  String _script = 'simplified';
+  late bool _useRemote = kSettings.remoteEnabled;
+
+  bool get _hasRemote => kSettings.remoteConfig.isConfigured;
 
   @override
   void initState() {
@@ -48,6 +51,7 @@ class _ConversationSetupPageState extends State<ConversationSetupPage> {
   }
 
   Widget? _modelHint() {
+    if (_hasRemote && _useRemote) return null;
     final asr = widget.asr;
     final l10n = AppLocalizations.of(context)!;
     final choice = asr.modelChoice[_language];
@@ -70,22 +74,37 @@ class _ConversationSetupPageState extends State<ConversationSetupPage> {
   }
 
   Future<void> _start() async {
-    await widget.asr.setSessionLanguage(_language);
-    if (_language != 'en') {
-      await widget.asr.setSessionScript(_script);
+    if (_hasRemote) {
+      await kSettings.setRemoteEnabled(_useRemote);
     }
+    await widget.asr.setSessionLanguage(_language);
     if (!mounted) return;
-    await Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => TranscriptScreen(asr: widget.asr),
-    ),
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TranscriptScreen(asr: widget.asr),
+      ),
     );
     if (mounted) Navigator.of(context).pop();
   }
 
+  Widget _languageRadios(AppLocalizations l10n) => RadioGroup<String>(
+        groupValue: _language,
+        onChanged: (v) => setState(() => _language = v!),
+        child: Column(
+          children: [
+            for (final value in languageValues)
+              RadioListTile<String>(
+                value: value,
+                title: Text(transcriptLanguageLabel(l10n, value)),
+              ),
+          ],
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    final en = _language == 'en';
+    final usingRemote = _hasRemote && _useRemote;
     return Scaffold(
       appBar: AppBar(title: Text(l10n.newConversationTitle)),
       body: Center(
@@ -94,25 +113,48 @@ class _ConversationSetupPageState extends State<ConversationSetupPage> {
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              sectionHeader(l10n.transcriptLanguage),
-              RadioGroup<String>(
-                groupValue: _language,
-                onChanged: (v) => setState(() => _language = v!),
-                child: Column(
-                  children: [
-                    for (final value in languageValues)
-                      RadioListTile<String>(
-                          value: value,
-                          title: Text(transcriptLanguageLabel(l10n, value))),
+              if (_hasRemote) ...[
+                sectionHeader(l10n.modelsSection),
+                SegmentedButton<bool>(
+                  segments: [
+                    ButtonSegment(
+                      value: true,
+                      icon: const Icon(Icons.computer_outlined),
+                      label: Text(l10n.remoteModelName),
+                    ),
+                    ButtonSegment(
+                      value: false,
+                      icon: const Icon(Icons.smartphone),
+                      label: Text(l10n.localModelName),
+                    ),
                   ],
+                  selected: {_useRemote},
+                  onSelectionChanged: (s) =>
+                      setState(() => _useRemote = s.first),
                 ),
-              ),
-              sectionHeader(l10n.outputScript),
-              ScriptPicker(
-                value: en ? null : _script,
-                onChanged: en ? null : (v) => setState(() => _script = v!),
-              ),
-              if (!en) _modelHint() ?? const SizedBox.shrink(),
+                const SizedBox(height: 12),
+              ],
+              if (usingRemote)
+                ExpansionTile(
+                  tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+                  shape: const Border(),
+                  collapsedShape: const Border(),
+                  title: Text(l10n.fallbackLanguageTitle),
+                  subtitle: Text(
+                    '${transcriptLanguageLabel(l10n, _language)} · '
+                    '${l10n.fallbackLanguageHint}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  children: [_languageRadios(l10n)],
+                )
+              else ...[
+                sectionHeader(l10n.transcriptLanguage),
+                _languageRadios(l10n),
+                if (_language != 'en') _modelHint() ?? const SizedBox.shrink(),
+              ],
             ],
           ),
         ),

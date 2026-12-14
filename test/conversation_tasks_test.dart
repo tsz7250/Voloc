@@ -1,12 +1,17 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:voloc/app_settings.dart';
 import 'package:voloc/asr_service.dart';
 import 'package:voloc/asr_models.dart';
 import 'package:voloc/conversation_tasks.dart';
+import 'package:voloc/remote_asr.dart';
 import 'package:voloc/transcript_store.dart';
+import 'package:voloc/translation_service.dart';
 
 import 'fake_asr.dart';
 import 'path_provider_mock.dart';
@@ -79,7 +84,6 @@ void main() {
     final conversations = <ConversationTask>[];
     for (var i = 0; i < 3; i++) {
       settings.language = i == 1 ? 'en' : 'zh';
-      settings.script = i == 0 ? 'traditional' : 'simplified';
       final task = tasks.open();
       conversations.add(task);
       await task.start();
@@ -89,7 +93,7 @@ void main() {
     await waitFor(() => engines[0].flushes == 1 && engines[1].flushes == 1);
     expect(engines[2].initializations, 0);
     expect(conversations[2].status, ConversationStatus.queued);
-    expect(engines[0].script, 'traditional');
+    expect(engines[0].language, 'zh');
     expect(engines[1].language, 'en');
     engines[1].emit('second');
     engines[1].finish.complete();
@@ -192,11 +196,15 @@ void main() {
 
   test('conversion failure falls back to raw text and marks it savable',
       () async {
+    SharedPreferences.setMockInitialValues({});
+    kSettings.chineseScript = 'simplified';
+    addTearDown(() => kSettings.chineseScript = 'simplified');
     final engine = AsrService();
     addTearDown(engine.dispose);
     final segment = FinalSegment(0, raw: '简体');
     engine.finals.add(segment);
-    await engine.setSessionScript('traditional');
+    await kSettings.setChineseScript('traditional');
+    await waitFor(() => segment.converted);
     expect(segment.converted, isTrue);
     expect(segment.text, isNotEmpty);
   });
@@ -227,7 +235,6 @@ void main() {
       stopped.add(task);
     }
     settings.language = 'zh';
-    settings.script = 'simplified';
     final third = tasks.open();
     await third.start();
     third.acceptPcm(Uint8List(1024));
@@ -256,4 +263,102 @@ void main() {
         !third.busy && !rec.busy && stopped.every((task) => !task.busy));
     expect(File(third.path!).readAsStringSync(), 'third');
   });
+
+  test('AsrService.dispose clears shared translations.onRemoteFallback', () {
+    final tr = TranslationService();
+    final service = AsrService(sessionWorker: true, translations: tr);
+    expect(tr.onRemoteFallback, isNotNull);
+    service.dispose();
+    expect(tr.onRemoteFallback, isNull);
+    // Calling after dispose must be a safe no-op.
+    expect(
+      () => tr.onRemoteFallback?.call(RemoteFallbackKind.translate),
+      returnsNormally,
+    );
+  });
+
+  test('stop waits for delayed translation and persists it to .trans',
+      () async {
+    final gate = Completer<String>();
+    final tr = _DelayedTranslation(gate.future);
+    final engine = FakeAsr(translations: tr);
+    final localTasks =
+        ConversationTasks(settings, createEngine: () => engine);
+    addTearDown(localTasks.dispose);
+
+    final task = localTasks.open();
+    await task.start();
+    await waitFor(() => engine.initializations == 1);
+    task.stop();
+    await waitFor(() => engine.flushes == 1);
+    engine.emit('最後一句', start: 1.0);
+    // Queue a delayed translation right before flush completes.
+    final pendingTrans = tr.translate('最後一句', 'zh').then((out) {
+      engine.finals.last.translation = out;
+    });
+    engine.finish.complete();
+    // Give _run() a turn to reach translations.drained; task must still be busy.
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(task.busy, isTrue);
+
+    gate.complete('last sentence');
+    await pendingTrans;
+    await waitFor(() => !task.busy);
+
+    final saved = TranscriptStore().readTrans(task.path!);
+    expect(saved.translations, ['last sentence']);
+  });
+
+  test('startup handshake ignores non-error messages and fails on isolate List error',
+      () async {
+    final service = AsrService(sessionWorker: true);
+    addTearDown(service.dispose);
+
+    final ready = Completer<void>();
+    SendPort? captured;
+    final port = ReceivePort();
+    addTearDown(port.close);
+
+    // Non-SendPort, non-List message before SendPort must not fail startup.
+    service.handleStartupMessage('early-status', ready, (p) => captured = p);
+    expect(ready.isCompleted, isFalse);
+
+    service.handleStartupMessage(port.sendPort, ready, (p) => captured = p);
+    await ready.future;
+    expect(captured, port.sendPort);
+
+    // Isolate.spawn onError delivers a List — startup must fail with StateError.
+    final failed = Completer<void>();
+    service.handleStartupMessage(
+      ['boom', 'stack'],
+      failed,
+      (_) {},
+    );
+    await expectLater(failed.future, throwsStateError);
+  });
+}
+
+class _DelayedTranslation extends TranslationService {
+  final Future<String> reply;
+  _DelayedTranslation(this.reply);
+
+  Future<void> _q = Future.value();
+  int _count = 0;
+
+  @override
+  Future<String> translate(String text, String language) {
+    var out = '';
+    _count++;
+    _q = _q.then((_) async {
+      try {
+        out = await reply;
+      } finally {
+        _count--;
+      }
+    });
+    return _q.then((_) => out);
+  }
+
+  @override
+  Future<void> get drained => _count == 0 ? Future.value() : _q.then((_) {});
 }

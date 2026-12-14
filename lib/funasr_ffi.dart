@@ -48,12 +48,15 @@ class FunasrAsr {
         _transcribe =
             lib.lookupFunction<_TranscribeC, _TranscribeD>('funasr_transcribe');
 
-  /// Null when libfunasr.so is missing (non-POC build) — callers fall back to
-  /// the sherpa recognizer.
+  /// Null when libfunasr is unavailable (missing .so on Android or not
+  /// linked on iOS) — callers handle fallback without purging the model files.
   static FunasrAsr? tryOpen(String modelsDir, {int threads = 4}) {
     if (!available(modelsDir)) return null;
     try {
-      final a = FunasrAsr._(DynamicLibrary.open('libfunasr.so'));
+      final lib = Platform.isIOS
+          ? DynamicLibrary.process()
+          : DynamicLibrary.open('libfunasr.so');
+      final a = FunasrAsr._(lib);
       final enc = '$modelsDir/$_dir/$_enc'.toNativeUtf8().cast<Uint8>();
       final llm = '$modelsDir/$_dir/$_llm'.toNativeUtf8().cast<Uint8>();
       final h = a._create(enc, llm, threads);

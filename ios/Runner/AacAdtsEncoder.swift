@@ -16,6 +16,10 @@ import Foundation
     repeating: AudioStreamPacketDescription(), count: 16)
 
   private enum Err: Error { case convert(OSStatus) }
+  /// Custom sentinel returned by [inputCallback] when the current PCM chunk is
+  /// exhausted mid-stream (not flushing), so AudioConverter pauses instead of
+  /// treating 0 packets + noErr as end-of-stream.
+  private static let noMoreDataErr: OSStatus = 1986619748 // 'vned'
 
   func begin(path: String) throws {
     var src = AudioStreamBasicDescription(
@@ -88,19 +92,20 @@ import Foundation
           }
         }
       }
-      if status != noErr { throw Err.convert(status) }
-      if produced == 0 { break }
-      var consumedOutput = false
-      for i in 0..<Int(produced) {
-        let d = packetDescs[i]
-        let size = Int(d.mDataByteSize)
-        guard size > 0 else { continue }
-        let start = Int(d.mStartOffset)
-        handle.write(adtsHeader(size: size))
-        handle.write(Data(output[start..<(start + size)]))
-        consumedOutput = true
+      if status != noErr && status != AacAdtsEncoder.noMoreDataErr {
+        throw Err.convert(status)
       }
-      if !consumedOutput && pendingOffset >= pending.count { break }
+      if produced > 0 {
+        for i in 0..<Int(produced) {
+          let d = packetDescs[i]
+          let size = Int(d.mDataByteSize)
+          guard size > 0 else { continue }
+          let start = Int(d.mStartOffset)
+          handle.write(adtsHeader(size: size))
+          handle.write(Data(output[start..<(start + size)]))
+        }
+      }
+      if status == AacAdtsEncoder.noMoreDataErr || produced == 0 { break }
     }
   }
 
@@ -132,7 +137,7 @@ import Foundation
       let available = encoder.pending.count - encoder.pendingOffset
       if available == 0 {
         ioNumberDataPackets.pointee = 0
-        return noErr
+        return encoder.flushing ? noErr : AacAdtsEncoder.noMoreDataErr
       }
       let capacity = Int(ioData.pointee.mBuffers[0].mDataByteSize)
       let n = min(available, capacity)

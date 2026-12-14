@@ -7,6 +7,7 @@ import 'app_settings.dart';
 import 'conversation_setup.dart'
     show languageValues, transcriptLanguageLabel;
 import 'l10n/app_localizations.dart';
+import 'translation_service.dart' show kTranslation;
 import 'ui_common.dart';
 
 /// First-run wizard, multi-level like the settings page: pick the UI language
@@ -27,6 +28,9 @@ class OnboardingPage extends StatefulWidget {
 
 class _OnboardingPageState extends State<OnboardingPage> {
   final Set<String> _langs = {};
+  // Opt-in bilingual subtitles: downloads the en/zh translation packs
+  // after the ASR models; skipping only delays it to first use.
+  bool _subtitlePacks = false;
   // Start from the persisted choice when the wizard re-opens after a failed
   // download — falling back to the recommendation would silently overwrite it.
   late final Map<String, String> _choice = {
@@ -39,8 +43,12 @@ class _OnboardingPageState extends State<OnboardingPage> {
   /// Download step: the wizard body is replaced by per-model progress until
   /// every chosen model is on disk (mandatory — no skip).
   bool _downloading = false;
+  bool _packsDownloading = false;
+  bool _packsDone = false;
   String? _error;
   List<DedicatedModel> _targets = const [];
+
+  static const int _subtitlePackBytes = 60 * 1024 * 1024;
 
   AsrService get _asr => widget.asr;
 
@@ -49,10 +57,15 @@ class _OnboardingPageState extends State<OnboardingPage> {
   List<DedicatedModel> get _pending =>
       onboardingTargets(_langs, _choice, modelsDir: _asr.modelsDir);
 
-  int get _totalBytes => _pending.fold(0, (a, m) => a + m.totalBytes);
+  int get _totalBytes =>
+      _pending.fold(0, (a, m) => a + m.totalBytes) +
+      (_subtitlePacks ? _subtitlePackBytes : 0);
 
   String _summaryText(AppLocalizations l10n) {
-    final parts = [for (final m in _pending) modelLabel(m, l10n)];
+    final parts = [
+      for (final m in _pending) modelLabel(m, l10n),
+      if (_subtitlePacks) l10n.subtitlePacksTitle,
+    ];
     return parts.isEmpty ? l10n.none : parts.join('、');
   }
 
@@ -121,13 +134,13 @@ class _OnboardingPageState extends State<OnboardingPage> {
   }
 
   /// The download button: persist, then switch to the progress step. Without
-  /// models to fetch, enter the app right away (punctuation still downloads
-  /// in the background).
+  /// models to fetch, enter the app right away — unless the subtitle packs
+  /// were opted into (they still download through the progress step).
   Future<void> _start() async {
     _targets = _pending;
     await _persistChoices();
     if (!mounted) return;
-    if (_targets.isEmpty) {
+    if (_targets.isEmpty && !_subtitlePacks) {
       await _markDone();
       if (!mounted) return;
       Navigator.of(context).pop();
@@ -172,11 +185,69 @@ class _OnboardingPageState extends State<OnboardingPage> {
         return;
       }
     }
+    if (_subtitlePacks && !_packsDone) {
+      if (mounted) setState(() => _packsDownloading = true);
+      try {
+        await kTranslation.ensurePacks();
+        if (mounted) setState(() => _packsDone = true);
+      } catch (e) {
+        if (mounted) setState(() => _error = '$e');
+        return;
+      } finally {
+        if (mounted) setState(() => _packsDownloading = false);
+      }
+    }
     await _markDone();
   }
 
   bool _downloaded(DedicatedModel m) =>
       _asr.modelsDir != null && m.isDownloaded(_asr.modelsDir!);
+
+  Widget _subtitlePackCard(AppLocalizations l10n) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _packsDone
+                ? Icon(Icons.check_circle_rounded, color: scheme.primary)
+                : _packsDownloading
+                    ? Icon(Icons.downloading_rounded, color: scheme.primary)
+                    : Icon(Icons.cloud_download_outlined,
+                        color: scheme.onSurfaceVariant),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(l10n.subtitlePacksTitle,
+                      style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 10),
+                  RoundedProgress(
+                    value: _packsDone ? 1 : (_packsDownloading ? null : 0),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _packsDownloading
+                        ? l10n.subtitlePackDownloading
+                        : _packsDone
+                            ? l10n.downloaded
+                            : l10n.notDownloaded,
+                    style:
+                        TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   /// Progress step: a download hero, one card per target model, and the
   /// error/retry card when a download fails.
@@ -220,6 +291,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                           ? l10n.draftCardHint
                           : null,
                 ),
+              if (_subtitlePacks) _subtitlePackCard(l10n),
             ],
           ),
         ),
@@ -336,10 +408,18 @@ class _OnboardingPageState extends State<OnboardingPage> {
                         )
                       : null,
                 ),
+              CheckboxListTile(
+                controlAffinity: ListTileControlAffinity.leading,
+                value: _subtitlePacks,
+                onChanged: (on) =>
+                    setState(() => _subtitlePacks = on == true),
+                title: Text(l10n.subtitlePacksTitle),
+                subtitle: Text(l10n.subtitlePacksHint),
+              ),
             ],
           ),
         ),
-        if (_langs.isNotEmpty)
+        if (_langs.isNotEmpty || _subtitlePacks)
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 16, 4, 0),
             child: Text(
@@ -384,7 +464,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                   onPressed: _start,
                   style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
                   child: Text(
-                    _langs.isEmpty
+                    _langs.isEmpty && !_subtitlePacks
                         ? l10n.getStarted
                         : l10n.downloadAndStart(modelSizeLabel(_totalBytes)),
                     style: const TextStyle(fontSize: 16),

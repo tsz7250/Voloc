@@ -31,18 +31,20 @@ void main() {
     await tester.tap(find.text('新增對話'));
     await tester.pumpAndSettle();
     expect(find.text('轉錄語言'), findsOneWidget);
-    expect(find.text('輸出文字'), findsOneWidget);
     expect(find.text('開始錄音'), findsOneWidget);
 
-    // Confirming lands on the recording page (not yet recording): the whole
-    // transcript is a document editor.
+    // Confirming lands on the recording page (not yet recording): the
+    // reading view by default, the document editor one edit press away.
     await tester.tap(find.text('開始錄音'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('編輯'));
     await tester.pumpAndSettle();
     expect(find.byType(TextField), findsOneWidget);
     expect(find.byIcon(Icons.mic_rounded), findsOneWidget);
 
-    // Settings is a full page now; the model section sits below the new
-    // appearance/language sections, so scroll to it.
+    // 設定入口在首頁 app bar（錄音頁已移除重複入口）。
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.settings_outlined));
     await tester.pumpAndSettle();
     expect(find.text('預設轉錄語言'), findsOneWidget);

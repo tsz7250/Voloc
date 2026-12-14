@@ -23,7 +23,11 @@ migrate_working_dir/
 # is commented out by default.
 #.vscode/
 
+# Generated iOS static lib built by CI (native/funasr/)
+ios/Runner/Frameworks/libfunasr.a
+
 # Flutter/Dart/Pub related
+
 **/doc/api/
 **/ios/Flutter/.last_build_id
 .dart_tool/
@@ -64,3 +68,8 @@ android/.kotlin/
 skills-lock.json
 
 /projects
+
+# 遠端引擎評測/模型（大量 GB）
+remote_eval/
+remote_server/
+scripts/remote_server_config.json

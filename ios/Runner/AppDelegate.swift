@@ -10,12 +10,23 @@ import UIKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    let result = super.application(application, didFinishLaunchingWithOptions: launchOptions)
-    if let controller = window?.rootViewController as? FlutterViewController {
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VolocVoiceCapture") {
+      voiceRecorder.register(messenger: registrar.messenger())
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VolocAudioEncoder") {
       FlutterMethodChannel(
         name: "voloc/audio_encoder",
-        binaryMessenger: controller.binaryMessenger
-      ).setMethodCallHandler { call, result in
+        binaryMessenger: registrar.messenger()
+      ).setMethodCallHandler { [weak self] call, result in
+        guard let self = self else {
+          result(FlutterError(code: "encode", message: "Encoder deallocated", details: nil))
+          return
+        }
         switch call.method {
         case "begin":
           do {
@@ -40,14 +51,6 @@ import UIKit
           result(FlutterMethodNotImplemented)
         }
       }
-    }
-    return result
-  }
-
-  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
-    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "VolocVoiceCapture") {
-      voiceRecorder.register(messenger: registrar.messenger())
     }
   }
 }

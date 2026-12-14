@@ -41,6 +41,10 @@ dependencies:
   path: ^1.9.1
   shared_preferences: ^2.3.0
   flutter_open_chinese_convert: ^1.0.0
+  # On-device subtitle translation (ML Kit, offline language packs).
+  google_mlkit_translation: ^1.0.3
+  # 區網電腦遠端精修/翻譯/串流（WebSocket）。
+  web_socket_channel: ^3.0.3
   share_plus: ^13.3.1
   archive: ^4.7.1
   # OS-level background downloads (WorkManager on Android, background

@@ -577,6 +577,7 @@ class _HistoryPageState extends State<HistoryPage> {
         onDismissed: (_) {
           _store.delete(e.path);
           _tasks.forget(e.path);
+          setState(() => _entries.removeWhere((x) => x.path == e.path));
           _reload();
         },
         child: Card(

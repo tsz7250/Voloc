@@ -196,7 +196,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get jumpToLatest => '跳到最新';
 
   @override
-  String get sessionLanguageTooltip => '本次對話的語言與輸出文字';
+  String get sessionLanguageTooltip => '本次對話的轉錄語言';
 
   @override
   String get sessionLanguage => '轉錄語言（本次對話）';
@@ -407,6 +407,117 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get conversationSaveFailed => '无法保存对话，请重试';
+
+  @override
+  String get subtitleModeTitle => '翻譯顯示';
+
+  @override
+  String get subtitleModeSource => '只要原文';
+
+  @override
+  String get subtitleModeBilingual => '雙語對照';
+
+  @override
+  String get subtitleModeTranslation => '只要譯文';
+
+  @override
+  String get subtitleAttribution => '由 Google 地端翻譯技術提供';
+
+  @override
+  String get subtitleScriptTitle => '繁簡';
+
+  @override
+  String get subtitleScriptTraditional => '繁體';
+
+  @override
+  String get subtitleScriptSimplified => '簡體';
+
+  @override
+  String get subtitlePackDownloading => '正在下載翻譯語言包…';
+
+  @override
+  String get subtitlePackFailed => '翻譯語言包下載失敗，請檢查網路';
+
+  @override
+  String get subtitlePacksTitle => '中英翻譯（地端）';
+
+  @override
+  String get subtitlePacksHint => '錄音與閱讀時顯示即時翻譯；下載中英語言包（約 60MB）';
+
+  @override
+  String get editTooltip => '編輯';
+
+  @override
+  String get readingTooltip => '回到閱讀';
+
+  @override
+  String get subtitleSection => '翻譯';
+
+  @override
+  String get defaultOutputScript => '預設輸出文字';
+
+  @override
+  String get subtitleLiveTitle => '錄音';
+
+  @override
+  String get subtitleReadingTitle => '閱讀';
+
+  @override
+  String get remoteSection => '區網電腦';
+
+  @override
+  String get remoteHostLabel => '電腦 IP';
+
+  @override
+  String get remotePortLabel => '連接埠';
+
+  @override
+  String get remoteTokenLabel => '配對碼';
+
+  @override
+  String get remoteTestAction => '測試連線';
+
+  @override
+  String get remoteTestOk => '已連線';
+
+  @override
+  String get remoteTestFail => '連不上 — 請確認 IP 與伺服器已啟動';
+
+  @override
+  String get remoteModelName => '電腦模型';
+
+  @override
+  String get remoteModelHint => '精修與預覽交給電腦；連不上自動退回手機';
+
+  @override
+  String get remoteHint => '在電腦啟動 Voloc 遠端伺服器後，填入 IP、連接埠與配對碼。';
+
+  @override
+  String get remoteFallbackAsr => '電腦連線中斷，改用手機本地模型';
+
+  @override
+  String get remoteFallbackTranslate => '翻譯改用離線引擎';
+
+  @override
+  String get remoteFallbackStream => '預覽改用手機本地草稿';
+
+  @override
+  String get remoteConnectAction => '儲存並連線';
+
+  @override
+  String get localModelName => '手機模型';
+
+  @override
+  String get remoteTesting => '連線中…';
+
+  @override
+  String get fallbackLanguageTitle => '離線備援語言';
+
+  @override
+  String get fallbackLanguageHint => '電腦模型自動辨識多語；離線退回手機或翻譯時使用此語言';
+
+  @override
+  String get chineseScriptTitle => '中文繁簡';
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hans`).
@@ -600,7 +711,7 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get jumpToLatest => '跳到最新';
 
   @override
-  String get sessionLanguageTooltip => '本次对话的语言与输出文字';
+  String get sessionLanguageTooltip => '本次对话的转录语言';
 
   @override
   String get sessionLanguage => '转录语言（本次对话）';
@@ -811,6 +922,117 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
 
   @override
   String get conversationSaveFailed => '无法保存对话，请重试';
+
+  @override
+  String get subtitleModeTitle => '翻译显示';
+
+  @override
+  String get subtitleModeSource => '只要原文';
+
+  @override
+  String get subtitleModeBilingual => '双语对照';
+
+  @override
+  String get subtitleModeTranslation => '只要译文';
+
+  @override
+  String get subtitleAttribution => '由 Google 地端翻译技术提供';
+
+  @override
+  String get subtitleScriptTitle => '繁简';
+
+  @override
+  String get subtitleScriptTraditional => '繁体';
+
+  @override
+  String get subtitleScriptSimplified => '简体';
+
+  @override
+  String get subtitlePackDownloading => '正在下载翻译语言包…';
+
+  @override
+  String get subtitlePackFailed => '翻译语言包下载失败，请检查网络';
+
+  @override
+  String get subtitlePacksTitle => '中英翻译（地端）';
+
+  @override
+  String get subtitlePacksHint => '录音与阅读时显示即时翻译；下载中英语言包（约 60MB）';
+
+  @override
+  String get editTooltip => '编辑';
+
+  @override
+  String get readingTooltip => '回到阅读';
+
+  @override
+  String get subtitleSection => '翻译';
+
+  @override
+  String get defaultOutputScript => '默认输出文字';
+
+  @override
+  String get subtitleLiveTitle => '录音';
+
+  @override
+  String get subtitleReadingTitle => '阅读';
+
+  @override
+  String get remoteSection => '區網電腦';
+
+  @override
+  String get remoteHostLabel => '電腦 IP';
+
+  @override
+  String get remotePortLabel => '連接埠';
+
+  @override
+  String get remoteTokenLabel => '配對碼';
+
+  @override
+  String get remoteTestAction => '測試連線';
+
+  @override
+  String get remoteTestOk => '已連線';
+
+  @override
+  String get remoteTestFail => '連不上 — 請確認 IP 與伺服器已啟動';
+
+  @override
+  String get remoteModelName => '電腦模型';
+
+  @override
+  String get remoteModelHint => '精修與預覽交給電腦；連不上自動退回手機';
+
+  @override
+  String get remoteHint => '在電腦啟動 Voloc 遠端伺服器後，填入 IP、連接埠與配對碼。';
+
+  @override
+  String get remoteFallbackAsr => '電腦連線中斷，改用手機本地模型';
+
+  @override
+  String get remoteFallbackTranslate => '翻譯改用離線引擎';
+
+  @override
+  String get remoteFallbackStream => '預覽改用手機本地草稿';
+
+  @override
+  String get remoteConnectAction => '儲存並連線';
+
+  @override
+  String get localModelName => '手机模型';
+
+  @override
+  String get remoteTesting => '连接中…';
+
+  @override
+  String get fallbackLanguageTitle => '离线备用语言';
+
+  @override
+  String get fallbackLanguageHint => '电脑模型自动识别多语；离线退回手机或翻译时使用此语言';
+
+  @override
+  String get chineseScriptTitle => '中文繁简';
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hant`).
@@ -1004,7 +1226,7 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
   String get jumpToLatest => '跳到最新';
 
   @override
-  String get sessionLanguageTooltip => '本次對話的語言與輸出文字';
+  String get sessionLanguageTooltip => '本次對話的轉錄語言';
 
   @override
   String get sessionLanguage => '轉錄語言（本次對話）';
@@ -1215,4 +1437,115 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get conversationSaveFailed => '無法儲存對話，請重試';
+
+  @override
+  String get subtitleModeTitle => '翻譯顯示';
+
+  @override
+  String get subtitleModeSource => '只要原文';
+
+  @override
+  String get subtitleModeBilingual => '雙語對照';
+
+  @override
+  String get subtitleModeTranslation => '只要譯文';
+
+  @override
+  String get subtitleAttribution => '由 Google 地端翻譯技術提供';
+
+  @override
+  String get subtitleScriptTitle => '繁簡';
+
+  @override
+  String get subtitleScriptTraditional => '繁體';
+
+  @override
+  String get subtitleScriptSimplified => '簡體';
+
+  @override
+  String get subtitlePackDownloading => '正在下載翻譯語言包…';
+
+  @override
+  String get subtitlePackFailed => '翻譯語言包下載失敗，請檢查網路';
+
+  @override
+  String get subtitlePacksTitle => '中英翻譯（地端）';
+
+  @override
+  String get subtitlePacksHint => '錄音與閱讀時顯示即時翻譯；下載中英語言包（約 60MB）';
+
+  @override
+  String get editTooltip => '編輯';
+
+  @override
+  String get readingTooltip => '回到閱讀';
+
+  @override
+  String get subtitleSection => '翻譯';
+
+  @override
+  String get defaultOutputScript => '預設輸出文字';
+
+  @override
+  String get subtitleLiveTitle => '錄音';
+
+  @override
+  String get subtitleReadingTitle => '閱讀';
+
+  @override
+  String get remoteSection => '區網電腦';
+
+  @override
+  String get remoteHostLabel => '電腦 IP';
+
+  @override
+  String get remotePortLabel => '連接埠';
+
+  @override
+  String get remoteTokenLabel => '配對碼';
+
+  @override
+  String get remoteTestAction => '測試連線';
+
+  @override
+  String get remoteTestOk => '已連線';
+
+  @override
+  String get remoteTestFail => '連不上 — 請確認 IP 與伺服器已啟動';
+
+  @override
+  String get remoteModelName => '電腦模型';
+
+  @override
+  String get remoteModelHint => '精修與預覽交給電腦；連不上自動退回手機';
+
+  @override
+  String get remoteHint => '在電腦啟動 Voloc 遠端伺服器後，填入 IP、連接埠與配對碼。';
+
+  @override
+  String get remoteFallbackAsr => '電腦連線中斷，改用手機本地模型';
+
+  @override
+  String get remoteFallbackTranslate => '翻譯改用離線引擎';
+
+  @override
+  String get remoteFallbackStream => '預覽改用手機本地草稿';
+
+  @override
+  String get remoteConnectAction => '儲存並連線';
+
+  @override
+  String get localModelName => '手機模型';
+
+  @override
+  String get remoteTesting => '連線中…';
+
+  @override
+  String get fallbackLanguageTitle => '離線備援語言';
+
+  @override
+  String get fallbackLanguageHint => '電腦模型自動辨識多語；離線退回手機或翻譯時使用此語言';
+
+  @override
+  String get chineseScriptTitle => '中文繁簡';
 }

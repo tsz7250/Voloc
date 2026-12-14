@@ -308,20 +308,6 @@ void main() {
     expect(cfg.blankPenalty, 1.5);
   });
 
-  test('draftConfigFor: online-paraformer branch is single-threaded too', () {
-    const m = DedicatedModel(
-      id: 'draft-para-x',
-      language: 'zh',
-      kind: 'online-paraformer',
-      label: 'paraformer draft',
-      note: '',
-      files: [],
-    );
-    final cfg = draftConfigFor(m, tmp.path).online!;
-    expect(cfg.model.paraformer.encoder, contains('draft-para-x'));
-    expect(cfg.model.numThreads, 1);
-  });
-
   test('draftConfig: yue re-decodes the final WSYue model (offline shape)',
       () {
     final yueDraft = draftModelFor('yue')!;

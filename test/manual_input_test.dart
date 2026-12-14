@@ -18,8 +18,14 @@ void main() {
         TranscriptScreen(asr: asr, initialPath: initialPath),
       );
 
+  // Idle opens the reading view — press the edit button first.
+  Future<void> enterEdit(WidgetTester tester) async {
+    await tester.tap(find.byTooltip('編輯'));
+    await tester.pumpAndSettle();
+  }
+
   // Type into the document editor, then blur — the blur commits the whole
-  // document (one line = one segment = one file line).
+  // document (one line = one segment = one file line). [enterEdit] first.
   Future<void> typeDoc(WidgetTester tester, String text) async {
     await tester.enterText(find.byType(TextField), text);
     tester.binding.focusManager.primaryFocus?.unfocus();
@@ -39,6 +45,7 @@ void main() {
     await tester.pumpWidget(page(AsrService()));
     await tester.pumpAndSettle();
 
+    await enterEdit(tester);
     await typeDoc(tester, '第一行\n第二行');
 
     expect(find.text('第一行\n第二行'), findsOneWidget);
@@ -55,6 +62,7 @@ void main() {
     await tester.pumpWidget(page(AsrService()));
     await tester.pumpAndSettle();
 
+    await enterEdit(tester);
     await typeDoc(tester, '第一行\n第二行');
     await typeDoc(tester, '第一行改\n第二行');
     await typeDoc(tester, '第二行');
@@ -74,7 +82,9 @@ void main() {
     await tester.pumpWidget(page(AsrService(), initialPath: path));
     await tester.pumpAndSettle();
 
-    // Loaded into the document editor; editing rewrites the same file.
+    // The reading view shows the stored text; editing rewrites the file.
+    expect(find.text('舊內容'), findsOneWidget);
+    await enterEdit(tester);
     expect(find.widgetWithText(TextField, '舊內容'), findsOneWidget);
     await typeDoc(tester, '舊內容\n新行');
 

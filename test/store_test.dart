@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:voloc/transcript_store.dart';
+import 'package:voloc/translation_service.dart' show SubtitleMode;
 
 import 'path_provider_mock.dart';
 
@@ -101,14 +102,12 @@ void main() {
       expect(bad.starts, isEmpty);
     });
 
-    test('appendStart keeps starts aligned with txt lines', () async {
+    test('writeMeta keeps starts aligned with txt lines', () async {
       mockPathProvider();
       final store = TranscriptStore();
       final path = await store.append(null, 'a');
       await store.append(path, 'b');
-      store.appendStart(path, 0.0);
-      store.appendStart(path, 12.5);
-      store.appendStart(path, null);
+      store.writeMeta(path, audioSeconds: 0.0, starts: [0.0, 12.5, null]);
 
       final meta = store.readMeta(path);
       expect(meta.starts, [0.0, 12.5, null]);
@@ -118,7 +117,7 @@ void main() {
       mockPathProvider();
       final store = TranscriptStore();
       final path = await store.append(null, 'a');
-      store.appendStart(path, 3.0);
+      store.writeMeta(path, audioSeconds: 0.0, starts: [3.0]);
 
       store.setAudioSeconds(path, 45.5);
       final meta = store.readMeta(path);
@@ -153,6 +152,72 @@ void main() {
           File(p.setExtension(p.join(p.dirname(path), '新名稱.txt'), '.aac'));
       expect(renamedAac.existsSync(), isTrue);
     });
+
+    test('translation sidecar round-trips with nulls and language', () async {
+      mockPathProvider();
+      final store = TranscriptStore();
+      final path = await store.append(null, 'a');
+
+      store.writeTrans(path,
+          language: 'en', translations: ['Hello', null, '']);
+      final trans = store.readTrans(path);
+      expect(trans.language, 'en');
+      expect(trans.translations, ['Hello', null, '']);
+    });
+
+    test('readTrans returns empty for missing and corrupt files', () async {
+      mockPathProvider();
+      final store = TranscriptStore();
+      final path = await store.append(null, 'x');
+
+      final empty = store.readTrans(path);
+      expect(empty.language, isNull);
+      expect(empty.translations, isEmpty);
+
+      File(TranscriptStore.transPath(path)).writeAsStringSync('not json');
+      final bad = store.readTrans(path);
+      expect(bad.language, isNull);
+      expect(bad.translations, isEmpty);
+    });
+
+    test('translation sidecar follows rename and deletion', () async {
+      mockPathProvider();
+      final store = TranscriptStore();
+      final path = await store.append(null, 'x');
+      store.writeTrans(path, language: 'en', translations: ['hi']);
+
+      store.rename(path, '雙語');
+      expect(File(TranscriptStore.transPath(path)).existsSync(), isFalse);
+      final renamed = (await store.list()).single.path;
+      expect(store.readTrans(renamed).translations, ['hi']);
+
+      store.delete(renamed);
+      expect(File(TranscriptStore.transPath(renamed)).existsSync(), isFalse);
+    });
+
+    test('readExportLines formats source, translation (with fallback) and bilingual',
+        () async {
+      mockPathProvider();
+      final store = TranscriptStore();
+      final path = await store.append(null, '你好');
+      await store.append(path, '再見');
+      store.writeTrans(path, language: 'zh', translations: ['Hello', null]);
+
+      final (srcLines, srcExtra) =
+          await store.readExportLines(path, SubtitleMode.source);
+      expect(srcLines, ['你好', '再見']);
+      expect(srcExtra, isEmpty);
+
+      final (trLines, trExtra) =
+          await store.readExportLines(path, SubtitleMode.translation);
+      expect(trLines, ['Hello', '再見']);
+      expect(trExtra, isEmpty);
+
+      final (biLines, biExtra) =
+          await store.readExportLines(path, SubtitleMode.bilingual);
+      expect(biLines, ['你好', '再見']);
+      expect(biExtra, ['Hello', null]);
+    });
   });
 
   test('list picks up file changes despite the content cache', () async {
@@ -186,6 +251,16 @@ void main() {
         [0.0, 65.0, null],
       );
       expect(out, '[00:00] 你好\n[01:05] 世界\n無時間');
+    });
+
+    test('buildTimedText indents bilingual continuations under the text',
+        () {
+      final out = buildTimedText(
+        ['你好', '無時間'],
+        [0.0, null],
+        extra: ['Hello', null],
+      );
+      expect(out, '[00:00] 你好\n        Hello\n無時間');
     });
   });
 }
