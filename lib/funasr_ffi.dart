@@ -53,7 +53,10 @@ class FunasrAsr {
 
   /// Null when libfunasr is unavailable (missing .so on Android or not
   /// linked on iOS) — callers handle fallback without purging the model files.
-  static FunasrAsr? tryOpen(String modelsDir, {int threads = 4}) {
+  /// iOS defaults to 2 threads to match iPhone's 2 performance cores and avoid
+  /// starving live draft decoding / audio capture.
+  static FunasrAsr? tryOpen(String modelsDir, {int? threads}) {
+    final effectiveThreads = threads ?? (Platform.isIOS ? 2 : 4);
     lastError = null;
     if (!available(modelsDir)) {
       lastError = 'Fun-ASR-Nano model files missing under $modelsDir/$_dir';
@@ -66,7 +69,7 @@ class FunasrAsr {
       final a = FunasrAsr._(lib);
       final enc = '$modelsDir/$_dir/$_enc'.toNativeUtf8().cast<Uint8>();
       final llm = '$modelsDir/$_dir/$_llm'.toNativeUtf8().cast<Uint8>();
-      final h = a._create(enc, llm, threads);
+      final h = a._create(enc, llm, effectiveThreads);
       malloc.free(enc);
       malloc.free(llm);
       if (h == nullptr) {

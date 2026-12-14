@@ -9,6 +9,7 @@ class FakeAsr extends AsrService {
   int flushes = 0;
   int draftRefreshes = 0;
   int releases = 0;
+  final List<bool> drainWaitAsr = [];
   Completer<void> finish = Completer<void>();
   bool failInitialization = false;
 
@@ -33,7 +34,9 @@ class FakeAsr extends AsrService {
   }
 
   @override
-  Future<void> drain({bool flush = false}) async {}
+  Future<void> drain({bool flush = false, bool waitAsr = true}) async {
+    drainWaitAsr.add(waitAsr);
+  }
 
   @override
   Future<void> flush() async {

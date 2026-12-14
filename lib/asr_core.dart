@@ -812,3 +812,22 @@ void purgeModelDir(String modelsDir, String id) {
     // Already gone / locked — leave it for the next attempt.
   }
 }
+
+final _upperAsciiRe = RegExp(r'[A-Z]');
+final _lowerAsciiRe = RegExp(r'[a-z]');
+final _sentenceStartRe = RegExp(r'(^\s*|[.!?]\s+)([a-z])');
+final _pronounIRe = RegExp(r"\bi(?='(?:m|ve|ll|d)\b|\b)");
+
+/// Convert all-caps streaming draft output (e.g. X-ASR English transducer) to
+/// sentence case. Returns [text] unchanged when it already has lowercase ASCII
+/// letters or contains no uppercase ASCII letters.
+String normalizeDraftCase(String text) {
+  if (!_upperAsciiRe.hasMatch(text) || _lowerAsciiRe.hasMatch(text)) {
+    return text;
+  }
+  return text
+      .toLowerCase()
+      .replaceAllMapped(
+          _sentenceStartRe, (m) => '${m[1]}${m[2]!.toUpperCase()}')
+      .replaceAll(_pronounIRe, 'I');
+}

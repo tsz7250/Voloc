@@ -554,14 +554,19 @@ class AsrService extends ChangeNotifier {
     unawaited(() async {
       try {
         final converted = await _toTraditional(raw);
-        if (!_disposed && _draftRaw == raw && script == 'traditional') {
+        if (!_disposed &&
+            script == 'traditional' &&
+            _draftRaw.startsWith(raw) &&
+            raw.length > _draftConvertedRaw.length) {
           draft = converted;
           _draftConvertedRaw = raw;
           notifyListeners();
         }
       } catch (_) {
         // Conversion unavailable — keep the raw text.
-        if (!_disposed && _draftRaw == raw) {
+        if (!_disposed &&
+            _draftRaw.startsWith(raw) &&
+            raw.length > _draftConvertedRaw.length) {
           draft = raw;
           _draftConvertedRaw = raw;
           notifyListeners();
@@ -675,14 +680,16 @@ class AsrService extends ChangeNotifier {
   }
 
   /// Bound replay buffering and acknowledge all work before the barrier.
-  Future<void> drain({bool flush = false}) {
+  /// When [waitAsr] is false (live recording), only the VAD/draft isolate is
+  /// drained so slow pass-2 decoding never stalls live draft streaming.
+  Future<void> drain({bool flush = false, bool waitAsr = true}) {
     if (state != EngineState.ready || _vadSendPort == null) {
       return Future.error(StateError(error ?? 'Recognizer is not ready'));
     }
     final id = ++_barrierSequence;
     final done = Completer<void>();
     _barriers[id] = done;
-    _vadSendPort!.send(_WorkerBarrier(id, flush: flush));
+    _vadSendPort!.send(_WorkerBarrier(id, flush: flush, waitAsr: waitAsr));
     return done.future;
   }
 
@@ -920,7 +927,8 @@ class _Reset {}
 class _WorkerBarrier {
   final int id;
   final bool flush;
-  const _WorkerBarrier(this.id, {this.flush = false});
+  final bool waitAsr;
+  const _WorkerBarrier(this.id, {this.flush = false, this.waitAsr = true});
 }
 
 class _Shutdown {
@@ -1138,7 +1146,7 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
     while (r.isReady(s)) {
       r.decode(s);
     }
-    final draftText = r.getResult(s).text;
+    final draftText = normalizeDraftCase(r.getResult(s).text);
     if (draftText != lastDraftSent) {
       lastDraftSent = draftText;
       req.uiSendPort.send(_DraftText(draftText));
@@ -1323,7 +1331,11 @@ Future<void> _vadIsolateEntry(_VadInitRequest req) async {
         if (message.flush) {
           flushInput();
         }
-        req.asrSegmentPort.send(message);
+        if (message.waitAsr) {
+          req.asrSegmentPort.send(message);
+        } else {
+          req.uiSendPort.send(message);
+        }
         return;
       }
       if (message is _RemoteCfgUpdate) {

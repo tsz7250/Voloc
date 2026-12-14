@@ -426,7 +426,7 @@ class ConversationTask extends ChangeNotifier {
         for (final window in pcmWindows(bytes, pending)) {
           engine.acceptWaveform(window);
         }
-        await engine.drain();
+        await engine.drain(waitAsr: !_recording);
       }
       if (_disposed) return;
       if (pending.isNotEmpty) {

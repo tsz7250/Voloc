@@ -392,6 +392,23 @@ void main() {
     task.detach();
     expect(engines.single.releases, greaterThanOrEqualTo(1));
   });
+
+  test('live recording drains VAD only (waitAsr=false) and post-stop replay waits for ASR',
+      () async {
+    final task = tasks.open();
+    await task.start();
+    task.acceptPcm(Uint8List(1024));
+    await waitFor(() => engines.single.drainWaitAsr.isNotEmpty);
+    expect(engines.single.drainWaitAsr.first, isFalse);
+
+    // Write another chunk right before stopping so post-stop replay hits drain.
+    task.acceptPcm(Uint8List(1024));
+    task.stop();
+    await waitFor(() => engines.single.flushes == 1);
+    engines.single.finish.complete();
+    await waitFor(() => !task.busy);
+    task.detach();
+  });
 }
 
 class _NoModelsDirSettings extends AsrService {

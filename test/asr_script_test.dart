@@ -156,4 +156,33 @@ void main() {
     expect(asr.finals.single.text, '电脑精修。');
     expect(calls, 0);
   });
+
+  test('rapid traditional drafts advance monotonically without dropping prefixes or regressing',
+      () async {
+    final c1 = Completer<String>();
+    final c2 = Completer<String>();
+    final c3 = Completer<String>();
+    final queue = [c1, c2, c3];
+    final asr = AsrService(toTraditional: (_) => queue.removeAt(0).future);
+    addTearDown(asr.dispose);
+
+    // Rapid burst: 3 drafts arrive before any OpenCC call finishes.
+    asr.debugOnDraft('电');
+    asr.debugOnDraft('电脑');
+    asr.debugOnDraft('电脑测试');
+
+    // First prefix finishes while longer draft is still converting — must render!
+    c1.complete('電');
+    await Future<void>.delayed(Duration.zero);
+    expect(asr.draft, '電');
+
+    // Longest draft finishes before c2 — must render and ignore late c2.
+    c3.complete('電腦測試');
+    await Future<void>.delayed(Duration.zero);
+    expect(asr.draft, '電腦測試');
+
+    c2.complete('電腦');
+    await Future<void>.delayed(Duration.zero);
+    expect(asr.draft, '電腦測試');
+  });
 }

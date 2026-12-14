@@ -350,6 +350,23 @@ void main() {
     expect(draftConfig(tmp.path, language: 'zh'), (online: null, offline: null));
   });
 
+  test('normalizeDraftCase: all-caps English to sentence case, keeps mixed',
+      () {
+    expect(normalizeDraftCase(''), '');
+    expect(normalizeDraftCase('你好世界'), '你好世界');
+    expect(normalizeDraftCase('HELLO WORLD'), 'Hello world');
+    expect(normalizeDraftCase('  HELLO WORLD'), '  Hello world');
+    expect(normalizeDraftCase("I THINK I'M GOING TO DO IT"),
+        "I think I'm going to do it");
+    expect(normalizeDraftCase("I'VE SEEN IT. I'LL GO! I'D LIKE THAT?"),
+        "I've seen it. I'll go! I'd like that?");
+    expect(normalizeDraftCase('THIS IS IN IT AND HI'), 'This is in it and hi');
+    expect(normalizeDraftCase('今天討論 API 設計'), '今天討論 api 設計');
+    // Already has lowercase letters — pass through untouched.
+    expect(normalizeDraftCase('Hello World from Google'),
+        'Hello World from Google');
+  });
+
   mainSplitTests();
 }
 
