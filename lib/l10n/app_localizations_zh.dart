@@ -518,6 +518,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get chineseScriptTitle => '中文繁簡';
+
+  @override
+  String get loadingModel => '正在載入模型…';
+
+  @override
+  String get draftDownloadFailed => '草稿模型下載失敗，請檢查網路後重試';
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hans`).
@@ -1033,6 +1039,12 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
 
   @override
   String get chineseScriptTitle => '中文繁简';
+
+  @override
+  String get loadingModel => '正在加载模型…';
+
+  @override
+  String get draftDownloadFailed => '草稿模型下载失败，请检查网络后重试';
 }
 
 /// The translations for Chinese, using the Han script (`zh_Hant`).
@@ -1548,4 +1560,10 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get chineseScriptTitle => '中文繁簡';
+
+  @override
+  String get loadingModel => '正在載入模型…';
+
+  @override
+  String get draftDownloadFailed => '草稿模型下載失敗，請檢查網路後重試';
 }

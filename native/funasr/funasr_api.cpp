@@ -136,7 +136,9 @@ static void add_posenc(std::vector<float>&x,int T,int depth){
 static std::vector<float> run_encoder(enc_model&m,std::vector<float> fbank,int T,int F,int&Dout,int n_threads){
     float sc=sqrtf((float)m.c.d_model); for(auto&v:fbank)v*=sc; add_posenc(fbank,T,F);
     ggml_backend_t be=ggml_backend_cpu_init();
-    ggml_init_params cp={(size_t)1024*1024*1024,nullptr,true}; ggml_context*c=ggml_init(cp);
+    // Metadata only (no_alloc=true); 64 MB covers 32k graph nodes without iOS Jetsam OOM.
+    ggml_init_params cp={(size_t)64*1024*1024,nullptr,true}; ggml_context*c=ggml_init(cp);
+    if (!c) { ggml_backend_free(be); return {}; }
     ggml_tensor*inp=ggml_new_tensor_2d(c,GGML_TYPE_F32,F,T); ggml_set_input(inp);
     ggml_tensor*x=sanm_layer(c,m,"audio_encoder.encoders0.0.",inp,T,false);
     for(int i=0;i<m.c.num_blocks-1;i++) x=sanm_layer(c,m,"audio_encoder.encoders."+std::to_string(i)+".",x,T,true);
@@ -176,15 +178,18 @@ struct funasr_ctx {
     int n_threads=4;
 };
 
+FUNASR_API void funasr_destroy(void* p);
+
 FUNASR_API void* funasr_create(const char* enc_path, const char* llm_path, int n_threads) {
     auto* h = new (std::nothrow) funasr_ctx();
     if (!h) return nullptr;
     h->n_threads = n_threads > 0 ? n_threads : 4;
     if (!load_enc(enc_path, h->em)) { delete h; return nullptr; }
+    llama_backend_init();
     ggml_backend_load_all();
     llama_model_params mp = llama_model_default_params(); mp.n_gpu_layers = 0;
     h->model = llama_model_load_from_file(llm_path, mp);
-    if (!h->model) { delete h; return nullptr; }
+    if (!h->model) { funasr_destroy(h); return nullptr; }
     h->vocab = llama_model_get_vocab(h->model);
     llama_context_params cp = llama_context_default_params();
     // Segments are ≤30 s: ~66 audio tokens + ~20 prompt + ≤512 generated.
@@ -193,7 +198,7 @@ FUNASR_API void* funasr_create(const char* enc_path, const char* llm_path, int n
     cp.n_ctx = 1024; cp.n_batch = 512; cp.n_ubatch = 512;
     cp.n_threads = h->n_threads; cp.n_threads_batch = h->n_threads;
     h->ctx = llama_init_from_model(h->model, cp);
-    if (!h->ctx) { llama_model_free(h->model); delete h; return nullptr; }
+    if (!h->ctx) { funasr_destroy(h); return nullptr; }
     auto sp = llama_sampler_chain_default_params();
     h->smpl = llama_sampler_chain_init(sp);
     llama_sampler_chain_add(h->smpl, llama_sampler_init_greedy());
@@ -231,8 +236,10 @@ FUNASR_API int funasr_transcribe(void* p, const float* pcm, int n, char* out, in
     if (!pcm || n < WINLEN) return 0;
     std::vector<float> seg(pcm, pcm + n);
     int T = 0; auto fbank = compute_fbank(std::move(seg), T);
+    if (T <= 0) return 0;
     int D = 0; auto adp = run_encoder(h->em, std::move(fbank), T, 560, D, h->n_threads);
     int ol = 1 + (T - 3 + 2) / 2; ol = 1 + (ol - 3 + 2) / 2; int n_aud = (ol - 1) / 2 + 1;
+    if (adp.empty() || n_aud <= 0) return 0;
 
     llama_memory_clear(llama_get_memory(h->ctx), true);
     int n_past = 0;

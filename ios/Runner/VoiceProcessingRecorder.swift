@@ -53,12 +53,14 @@ final class VoiceProcessingRecorder: NSObject, FlutterStreamHandler {
       converter = conversion
       input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
         guard let self = self,
+              buffer.frameLength > 0,
               let copy = AVAudioPCMBuffer(pcmFormat: buffer.format, frameCapacity: buffer.frameLength) else { return }
         copy.frameLength = buffer.frameLength
         let source = UnsafeMutableAudioBufferListPointer(buffer.mutableAudioBufferList)
         let target = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
         for i in source.indices {
-          memcpy(target[i].mData!, source[i].mData!, Int(source[i].mDataByteSize))
+          guard let src = source[i].mData, let dst = target[i].mData else { return }
+          memcpy(dst, src, Int(source[i].mDataByteSize))
         }
         self.processing.async { self.convert(copy, using: conversion, events: events) }
       }

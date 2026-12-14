@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'app_settings.dart';
 import 'asr_models.dart';
 import 'asr_service.dart';
 import 'transcript_store.dart';
@@ -21,6 +22,22 @@ class ConversationTasks extends ChangeNotifier {
             createEngine ?? (() => AsrService(sessionWorker: true)) {
     _instances[settings] = this;
     settings.modelInUse = isModelInUse;
+    settings.onDraftReady = _onDraftReady;
+  }
+
+  void _onDraftReady(String lang) {
+    if (_disposed) return;
+    for (final task in _tasks) {
+      if (task.engine.language == lang) task.engine.refreshDraft();
+    }
+  }
+
+  /// Ensure [engine]'s current language has its draft model on disk.
+  Future<void> prepareDraft(AsrService engine) async {
+    await settings.ensureModelsDir();
+    engine.modelsDir ??= settings.modelsDir;
+    await settings.ensureDraftDownloaded(engine.language);
+    engine.refreshDraft();
   }
 
   final AsrService settings;
@@ -62,7 +79,8 @@ class ConversationTasks extends ChangeNotifier {
     final engine = _createEngine()
       ..language = settings.language
       ..modelsDir = settings.modelsDir
-      ..modelChoice.addAll(settings.modelChoice);
+      ..modelChoice.addAll(settings.modelChoice)
+      ..onDraftNeeded = settings.ensureDraftDownloaded;
     final task = ConversationTask._(this, engine, path);
     _tasks.add(task);
     return task;
@@ -118,6 +136,7 @@ class ConversationTasks extends ChangeNotifier {
     _tasks.clear();
     _instances[settings] = null;
     settings.modelInUse = null;
+    settings.onDraftReady = null;
     super.dispose();
   }
 }
@@ -171,6 +190,7 @@ class ConversationTask extends ChangeNotifier {
   double _base = 0;
   bool _recording = false;
   bool _running = false;
+  bool _preloaded = false;
   bool _disposed = false;
   int _views = 1;
   Completer<void>? _dataReady;
@@ -188,6 +208,10 @@ class ConversationTask extends ChangeNotifier {
 
   void detach() {
     _views--;
+    if (_views == 0 && _preloaded && !busy) {
+      _preloaded = false;
+      unawaited(engine.releaseWorkers());
+    }
     owner._collect(this);
   }
 
@@ -195,6 +219,29 @@ class ConversationTask extends ChangeNotifier {
     if (_disposed) return;
     notifyListeners();
     owner._changed();
+  }
+
+  /// Ensure the current language's draft model is on disk before recording.
+  /// Throws on download failure so the UI can block recording and offer retry.
+  Future<void> ensureDraftReady() => owner.prepareDraft(engine);
+
+  /// Pre-warm model isolates on new conversations so tapping Record starts
+  /// with near-zero delay; old conversations stay lightweight for reading.
+  Future<void> preload() async {
+    if (_disposed || busy || engine.state != EngineState.uninitialized) return;
+    await owner.settings.ensureModelsDir();
+    if (_disposed || _views == 0) return;
+    engine.modelsDir ??= owner.settings.modelsDir;
+    final dir = engine.modelsDir;
+    if (dir == null) return;
+    final hasFinal = kSettings.remoteConfig.isActive ||
+        resolveFinalConfig(
+                dir, engine.language, engine.modelChoice[engine.language] ?? bundledId) !=
+            null;
+    if (!hasFinal) return;
+    _preloaded = true;
+    unawaited(ensureDraftReady().catchError((_) {}));
+    await engine.init();
   }
 
   Future<void> start() async {

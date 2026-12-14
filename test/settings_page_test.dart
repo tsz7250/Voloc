@@ -131,7 +131,7 @@ void main() {
     expect(find.text('內建模型'), findsNothing);
     expect(find.text('Fun-ASR-Nano'), findsOneWidget);
     expect(find.text('WSYue Conformer'), findsOneWidget);
-    expect(find.text('Moonshine v2 英文'), findsOneWidget);
+    expect(find.text('Parakeet TDT Ultra'), findsOneWidget);
 
     // Chinese sub-page: dedicated phone models only (no bundled, no PC model).
     await openModels(tester, '中文（普通話）');
@@ -158,10 +158,10 @@ void main() {
     final asr = await pumpPage(tester);
 
     await openModels(tester, 'English');
-    await tester.tap(find.textContaining('Parakeet'));
+    await tester.tap(find.textContaining('Moonshine'));
     await tester.pumpAndSettle();
 
-    expect(asr.modelChoice['en'], 'parakeet-v2');
+    expect(asr.modelChoice['en'], 'moonshine-v2-en');
     expect(asr.modelChoice['zh'], 'bundled');
   });
 
@@ -171,7 +171,7 @@ void main() {
     await openModels(tester, 'English');
     final group = tester.widget<RadioGroup<String>>(
         find.byType(RadioGroup<String>));
-    expect(group.groupValue, 'moonshine-v2-en');
+    expect(group.groupValue, 'parakeet-v2');
   });
 
   testWidgets(

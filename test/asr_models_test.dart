@@ -101,7 +101,7 @@ void main() {
     expect(modelFor('zh', models: models)!.id, 'funasr-nano');
     expect(modelFor('yue', models: models), isNull); // fixture has no yue model
     expect(modelFor('yue')!.id, 'wenet-yue'); // real registry
-    expect(modelFor('en', models: models)!.id, 'moonshine-v2-en');
+    expect(modelFor('en', models: models)!.id, 'parakeet-v2');
     expect(modelFor('fr', models: models), isNull);
   });
 

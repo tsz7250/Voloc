@@ -65,6 +65,13 @@ jobs:
       - name: Build unsigned IPA
         run: flutter build ios --release --no-codesign
 
+      - name: Verify Fun-ASR-Nano FFI symbols exported
+        run: |
+          BIN=build/ios/iphoneos/Runner.app/Runner
+          for sym in _funasr_create _funasr_destroy _funasr_transcribe; do
+            nm -gU "$BIN" | grep -q " $sym\$" || { echo "Missing exported symbol: $sym"; exit 1; }
+          done
+
       - name: Pack IPA
         run: |
           cd build/ios/iphoneos

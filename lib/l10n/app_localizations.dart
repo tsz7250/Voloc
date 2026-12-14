@@ -1044,6 +1044,18 @@ abstract class AppLocalizations {
   /// In zh_Hant, this message translates to:
   /// **'中文繁簡'**
   String get chineseScriptTitle;
+
+  /// No description provided for @loadingModel.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'正在載入模型…'**
+  String get loadingModel;
+
+  /// No description provided for @draftDownloadFailed.
+  ///
+  /// In zh_Hant, this message translates to:
+  /// **'草稿模型下載失敗，請檢查網路後重試'**
+  String get draftDownloadFailed;
 }
 
 class _AppLocalizationsDelegate

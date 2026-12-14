@@ -28,6 +28,16 @@ String conversationStatusLabel(
       ConversationStatus.idle => '',
     };
 
+/// Non-zero popover anchor for iOS/iPad share sheets (`share_plus` throws on
+/// iPad when `sharePositionOrigin` is null or empty).
+Rect shareOrigin(BuildContext context) {
+  final box = context.findRenderObject() as RenderBox?;
+  if (box != null && box.hasSize && !box.size.isEmpty) {
+    return box.localToGlobal(Offset.zero) & box.size;
+  }
+  return const Rect.fromLTWH(0, 0, 1, 1);
+}
+
 /// Shared UI atoms used on every page — section headers, value rows,
 /// confirm dialogs, progress bars — so spacing, typography and colors
 /// stay identical app-wide.
@@ -297,7 +307,11 @@ Future<void> showExportSheet(
   var mode = kSettings.readingMode;
 
   Future<void> shareFiles(List<XFile> files, String text) =>
-      SharePlus.instance.share(ShareParams(files: files, text: text));
+      SharePlus.instance.share(ShareParams(
+        files: files,
+        text: text,
+        sharePositionOrigin: shareOrigin(context),
+      ));
 
   /// 顯示「準備中」對話框，同時由 [job] 產生要分享的檔案。
   Future<void> shareWithProgress(

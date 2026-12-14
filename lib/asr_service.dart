@@ -105,7 +105,7 @@ class AsrService extends ChangeNotifier {
   static Future<String> _defaultToTraditional(String text) =>
       ChineseConverter.convert(text, S2T());
   late final SubtitleScheduler _subtitles;
-  String _lastChineseScript = 'simplified';
+  String _lastChineseScript = 'traditional';
   RemoteConfig _lastRemoteCfg = const RemoteConfig();
 
   void _onSettingsChanged() {
@@ -211,6 +211,18 @@ class AsrService extends ChangeNotifier {
   ReceivePort? _vadReceivePort;
   ReceivePort? _asrReceivePort;
 
+  /// Called by the global settings instance when a language's draft model
+  /// finishes downloading, so active session workers hot-swap immediately.
+  void Function(String language)? onDraftReady;
+
+  /// Called by a sessionWorker when it needs a language's draft model
+  /// downloaded through the shared settings instance.
+  Future<void> Function(String language)? onDraftNeeded;
+
+  final Map<String, Future<void>> _draftDownloads = {};
+  Future<void>? _initializing;
+  bool _cancelInit = false;
+
   /// Copy bundled assets to disk without starting the isolates — enough for
   /// download/delete state checks. Tolerates failures (test env, early boot).
   Future<void> ensureModelsDir() async {
@@ -220,7 +232,7 @@ class AsrService extends ChangeNotifier {
       if (!sessionWorker && !_disposed) {
         unawaited(_tracker.ensureStarted());
         unawaited(_ensurePunctDownloaded());
-        unawaited(_ensureDraftDownloaded());
+        _ensureDraftInBackground();
       }
     } catch (_) {}
   }
@@ -240,15 +252,24 @@ class AsrService extends ChangeNotifier {
     }
   }
 
-  Future<void> init() async {
-    if (state != EngineState.uninitialized) return;
+  Future<void> init() {
+    if (_initializing != null) return _initializing!;
+    if (state != EngineState.uninitialized) return Future.value();
+    return _initializing = _init().whenComplete(() => _initializing = null);
+  }
+
+  Future<void> _init() async {
+    _cancelInit = false;
     state = EngineState.initializing;
-    notifyListeners();
+    if (!_disposed) notifyListeners();
     try {
       if (!sessionWorker) await loadPreferences();
 
       final modelsDir = this.modelsDir ?? await prepareModels();
-      if (_disposed) return;
+      if (_disposed || _cancelInit) {
+        _killWorkers();
+        return;
+      }
       this.modelsDir = modelsDir;
       // The yue draft no longer ships its own model (pass 1 re-decodes the
       // final WSYue files) — drop the retired trilingual download from old
@@ -292,8 +313,15 @@ class AsrService extends ChangeNotifier {
         ),
         onError: _asrReceivePort!.sendPort,
       );
+      if (_disposed || _cancelInit) {
+        _killWorkers();
+        return;
+      }
       await asrReady.future.timeout(const Duration(seconds: 120));
-      if (_disposed) return;
+      if (_disposed || _cancelInit) {
+        _killWorkers();
+        return;
+      }
 
       _vadIsolate = await Isolate.spawn(
         _vadIsolateEntry,
@@ -307,15 +335,22 @@ class AsrService extends ChangeNotifier {
         ),
         onError: _vadReceivePort!.sendPort,
       );
+      if (_disposed || _cancelInit) {
+        _killWorkers();
+        return;
+      }
       await vadReady.future.timeout(const Duration(seconds: 120));
 
-      if (_disposed) return;
+      if (_disposed || _cancelInit) {
+        _killWorkers();
+        return;
+      }
       state = EngineState.ready;
       // Punctuation is an automatic enhancement for every user (bundled
       // included) — fetch it in the background when missing.
       if (!sessionWorker) unawaited(_ensurePunctDownloaded());
       // Same for the per-language draft upgrade — invisible, no settings UI.
-      if (!sessionWorker) unawaited(_ensureDraftDownloaded());
+      if (!sessionWorker) _ensureDraftInBackground();
       // Subtitle packs: fetch on first recording when the live mode shows
       // subtitles — the on-demand fallback for users who skipped onboarding.
       if (kSettings.subtitleMode != SubtitleMode.source) {
@@ -345,18 +380,41 @@ class AsrService extends ChangeNotifier {
     }
   }
 
-  /// Download the current language's draft upgrade in the background, then
-  /// hot-swap the running VAD isolate onto it.
-  Future<void> _ensureDraftDownloaded() async {
+  /// Re-check the current language's draft model on disk and hot-swap the
+  /// running VAD isolate if it is now available.
+  void refreshDraft() {
+    _vadSendPort?.send(_SetDraftEnabled(_draftSupported, language: language));
+  }
+
+  void _ensureDraftInBackground([String? lang]) {
+    unawaited(ensureDraftDownloaded(lang).catchError((_) {}));
+  }
+
+  /// Ensure [lang]'s draft model is on disk; deduplicates concurrent calls
+  /// and notifies active session workers via [onDraftReady] on completion.
+  /// Throws on download failure so callers that require a draft can block.
+  Future<void> ensureDraftDownloaded([String? lang]) {
+    final target = lang ?? language;
     final dir = modelsDir;
-    final m = draftModelFor(language);
-    if (dir == null || m == null || m.isDownloaded(dir)) return;
-    try {
-      await downloadDedicated(m);
-      _vadSendPort?.send(_SetDraftEnabled(_draftSupported, language: language));
-    } catch (_) {
-      // Enhancement only — the next launch tries again.
+    if (dir == null) {
+      return Future.error(StateError('模型目錄尚未就緒'));
     }
+    final m = draftModelFor(target);
+    if (m == null || m.isDownloaded(dir)) {
+      return Future.value();
+    }
+    final inFlight = _draftDownloads[m.id];
+    if (inFlight != null) return inFlight;
+    final future = () async {
+      await downloadDedicated(m);
+      if (!_disposed) {
+        if (target == language) refreshDraft();
+        onDraftReady?.call(target);
+      }
+    }();
+    _draftDownloads[m.id] = future;
+    future.whenComplete(() => _draftDownloads.remove(m.id));
+    return future;
   }
 
   /// Subtitle language packs — one-time (~60MB); translations fail soft
@@ -657,7 +715,12 @@ class AsrService extends ChangeNotifier {
     _vadSendPort?.send(_SetDraftEnabled(_draftSupported, language: language));
     // The new language's draft upgrade may not be on disk yet — fetch it in
     // the background and hot-swap when done.
-    if (!sessionWorker) unawaited(_ensureDraftDownloaded());
+    if (sessionWorker) {
+      final needed = onDraftNeeded;
+      if (needed != null) unawaited(needed(language).catchError((_) {}));
+    } else {
+      _ensureDraftInBackground(language);
+    }
   }
 
   // Defaults (setup page preselect; persisted; current conversation unaffected).
@@ -732,7 +795,7 @@ class AsrService extends ChangeNotifier {
       fraction: 0,
       currentFile: '',
     );
-    notifyListeners();
+    if (!_disposed) notifyListeners();
     try {
       // Awaited downloads report progress through the per-call callbacks —
       // the shared updates stream never sees those tasks.
@@ -752,13 +815,18 @@ class AsrService extends ChangeNotifier {
           await downloadDedicated(punctModel);
         } catch (_) {}
       }
+      if (m.language.isNotEmpty && !m.id.startsWith('draft-')) {
+        for (final lang in m.language.split(',')) {
+          _ensureDraftInBackground(lang);
+        }
+      }
       downloads.remove(m.id);
       refreshFinal(); // the new model (or punct) takes effect at once
     } catch (e) {
       downloads.remove(m.id);
       rethrow;
     } finally {
-      notifyListeners();
+      if (!_disposed) notifyListeners();
     }
   }
 
@@ -777,8 +845,10 @@ class AsrService extends ChangeNotifier {
 
   Future<void>? _releasing;
 
-  Future<void> releaseWorkers() =>
-      _releasing ??= _releaseWorkers().whenComplete(() => _releasing = null);
+  Future<void> releaseWorkers() {
+    _cancelInit = true;
+    return _releasing ??= _releaseWorkers().whenComplete(() => _releasing = null);
+  }
 
   Future<void> _releaseWorkers() async {
     final pending = <Future<void>>[];
@@ -795,6 +865,10 @@ class AsrService extends ChangeNotifier {
     } catch (_) {
       // A failed worker may not acknowledge shutdown; reclaim its isolate.
     }
+    _killWorkers();
+  }
+
+  void _killWorkers() {
     _vadIsolate?.kill(priority: Isolate.immediate);
     _asrIsolate?.kill(priority: Isolate.immediate);
     _vadReceivePort?.close();
@@ -1342,9 +1416,9 @@ _FinalEngines _buildFinal(
 ) {
   final funasr = choice.funasr ? FunasrAsr.tryOpen(modelsDir) : null;
   if (choice.funasr && funasr == null) {
-    throw _NativeUnavailableError(
-      'Fun-ASR-Nano native library unavailable on this platform',
-    );
+    final detail = FunasrAsr.lastError ?? 'native library unavailable';
+    debugPrint('Fun-ASR-Nano failed to open: $detail');
+    throw _NativeUnavailableError('Fun-ASR-Nano: $detail');
   }
   return (
     funasr: funasr,
@@ -1389,9 +1463,11 @@ Future<void> _asrIsolateEntry(_AsrInitRequest req) async {
     final _FinalEngines eng;
     try {
       eng = _buildFinal(choice, req.modelsDir);
-    } on _NativeUnavailableError {
-      // Native library missing — keep downloaded model files intact.
+    } on _NativeUnavailableError catch (e) {
+      // Native library missing — keep downloaded model files intact, but never
+      // silently swallow the user's explicit model choice.
       if (throwIfMissing) rethrow;
+      req.resultPort.send(_RecognitionFailed('$e'));
       return;
     } catch (e) {
       // Corrupt/truncated download — purge so the next launch re-downloads.

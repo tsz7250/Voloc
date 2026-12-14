@@ -24,15 +24,15 @@ class AppSettings extends ChangeNotifier {
   String localeCode = 'system';
 
   /// Live subtitle display mode while recording (remember-last).
-  SubtitleMode subtitleMode = SubtitleMode.bilingual;
+  SubtitleMode subtitleMode = SubtitleMode.source;
 
   /// Display mode of the reading view for finished conversations
   /// (remember-last; independent of [subtitleMode]).
-  SubtitleMode readingMode = SubtitleMode.bilingual;
+  SubtitleMode readingMode = SubtitleMode.source;
 
   /// Unified Chinese output script for transcripts, subtitle translations,
   /// and exports: 'simplified' | 'traditional'.
-  String chineseScript = 'simplified';
+  String chineseScript = 'traditional';
 
   /// 區網電腦（遠端精修/翻譯/串流）— 空字串 = 未設定；enabled 記住新增對話頁選擇。
   bool remoteEnabled = false;

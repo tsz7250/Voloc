@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -167,5 +168,36 @@ void main() {
 
     expect(find.byType(Dismissible), findsNothing);
     expect(find.text('還沒有對話紀錄'), findsOneWidget);
+  });
+
+  testWidgets('batch share passes non-empty sharePositionOrigin for iPad',
+      (tester) async {
+    mockPathProvider();
+    final store = TranscriptStore();
+    await seed(tester, store, '待分享內容');
+
+    Map<Object?, Object?>? shareArgs;
+    const shareChannel = MethodChannel('dev.fluttercommunity.plus/share');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(shareChannel, (call) async {
+      shareArgs = call.arguments as Map<Object?, Object?>?;
+      return 'success';
+    });
+    addTearDown(() => TestDefaultBinaryMessengerBinding
+        .instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(shareChannel, null));
+
+    await tester.pumpWidget(page(bareAsr()));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.checklist));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('待分享內容'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('分享'));
+    await tester.pumpAndSettle();
+
+    expect(shareArgs, isNotNull);
+    expect((shareArgs!['originWidth'] as num?) ?? 0, greaterThan(0));
+    expect((shareArgs!['originHeight'] as num?) ?? 0, greaterThan(0));
   });
 }

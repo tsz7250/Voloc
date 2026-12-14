@@ -48,10 +48,17 @@ class FunasrAsr {
         _transcribe =
             lib.lookupFunction<_TranscribeC, _TranscribeD>('funasr_transcribe');
 
+  /// Exact reason the last [tryOpen] returned null (for diagnostics / UI).
+  static String? lastError;
+
   /// Null when libfunasr is unavailable (missing .so on Android or not
   /// linked on iOS) — callers handle fallback without purging the model files.
   static FunasrAsr? tryOpen(String modelsDir, {int threads = 4}) {
-    if (!available(modelsDir)) return null;
+    lastError = null;
+    if (!available(modelsDir)) {
+      lastError = 'Fun-ASR-Nano model files missing under $modelsDir/$_dir';
+      return null;
+    }
     try {
       final lib = Platform.isIOS
           ? DynamicLibrary.process()
@@ -62,11 +69,15 @@ class FunasrAsr {
       final h = a._create(enc, llm, threads);
       malloc.free(enc);
       malloc.free(llm);
-      if (h == nullptr) return null;
+      if (h == nullptr) {
+        lastError = 'funasr_create returned null (model load or memory limit)';
+        return null;
+      }
       a._handle = h;
       a._growOut(65536);
       return a;
-    } catch (_) {
+    } catch (e) {
+      lastError = '$e';
       return null;
     }
   }

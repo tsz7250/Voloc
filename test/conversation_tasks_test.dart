@@ -336,6 +336,67 @@ void main() {
     );
     await expectLater(failed.future, throwsStateError);
   });
+
+  test('draft download completion hot-swaps matching active session workers only',
+      () {
+    settings.language = 'zh';
+    final zhTask = tasks.open();
+    settings.language = 'en';
+    final enTask = tasks.open();
+    addTearDown(() {
+      zhTask.detach();
+      enTask.detach();
+    });
+    settings.onDraftReady?.call('zh');
+    expect(engines[0].draftRefreshes, 1);
+    expect(engines[1].draftRefreshes, 0);
+  });
+
+  test('sessionWorker language switch delegates draft download to settings',
+      () async {
+    final requested = <String>[];
+    final task = tasks.open();
+    addTearDown(task.detach);
+    engines.single.onDraftNeeded = (lang) async {
+      requested.add(lang);
+    };
+    await engines.single.setSessionLanguage('en');
+    expect(requested, ['en']);
+  });
+
+  test('ensureDraftReady throws when modelsDir is unavailable (blocks recording)',
+      () async {
+    final bareSettings = _NoModelsDirSettings();
+    final bareTasks = ConversationTasks(bareSettings, createEngine: FakeAsr.new);
+    addTearDown(() {
+      bareTasks.dispose();
+      bareSettings.dispose();
+    });
+    final task = bareTasks.open();
+    addTearDown(task.detach);
+    await expectLater(task.ensureDraftReady(), throwsStateError);
+  });
+
+  test('preload initializes new conversation and detach releases if never recorded',
+      () async {
+    final tmp = Directory.systemTemp.createTempSync('voloc-preload-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    settings.modelsDir = tmp.path;
+    await kSettings.setRemoteConfig(const RemoteConfig(
+        enabled: true, host: '192.168.1.10', port: 8766, token: 'tok'));
+    addTearDown(() => kSettings.setRemoteConfig(const RemoteConfig()));
+
+    final task = tasks.open();
+    await task.preload();
+    expect(engines.single.initializations, 1);
+    task.detach();
+    expect(engines.single.releases, greaterThanOrEqualTo(1));
+  });
+}
+
+class _NoModelsDirSettings extends AsrService {
+  @override
+  Future<void> ensureModelsDir() async {}
 }
 
 class _DelayedTranslation extends TranslationService {

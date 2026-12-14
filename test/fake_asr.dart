@@ -7,8 +7,21 @@ class FakeAsr extends AsrService {
 
   int initializations = 0;
   int flushes = 0;
+  int draftRefreshes = 0;
+  int releases = 0;
   Completer<void> finish = Completer<void>();
   bool failInitialization = false;
+
+  @override
+  void refreshDraft() {
+    draftRefreshes++;
+  }
+
+  @override
+  Future<void> releaseWorkers() async {
+    releases++;
+    state = EngineState.uninitialized;
+  }
 
   @override
   Future<void> init() async {

@@ -124,8 +124,8 @@ import Foundation
           let size = Int(d.mDataByteSize)
           guard size > 0 else { continue }
           let start = Int(d.mStartOffset)
-          handle.write(adtsHeader(size: size))
-          handle.write(Data(bytes: output.data.advanced(by: start), count: size))
+          try handle.write(contentsOf: adtsHeader(size: size))
+          try handle.write(contentsOf: Data(bytes: output.data.advanced(by: start), count: size))
         }
       }
       if status != .haveData || (output.packetCount == 0 && frameOffset >= totalFrames) {

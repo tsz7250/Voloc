@@ -172,6 +172,21 @@ class RemoteServerTests(unittest.IsolatedAsyncioTestCase):
         await srv.handle(ws)
         self.assertEqual(ws.sent, [{'type': 'hello', 'ok': True}])
 
+    def test_local_ip_prefers_udp_route_and_falls_back(self):
+        fake_sock = mock.MagicMock()
+        fake_sock.__enter__.return_value = fake_sock
+        fake_sock.getsockname.return_value = ('192.168.1.42', 54321)
+        with mock.patch.object(srv.socket, 'socket', return_value=fake_sock):
+            self.assertEqual(srv._local_ip(), '192.168.1.42')
+
+        with mock.patch.object(srv.socket, 'socket', side_effect=OSError('no route')), \
+             mock.patch.object(srv.socket, 'gethostbyname', return_value='10.0.0.5'):
+            self.assertEqual(srv._local_ip(), '10.0.0.5')
+
+        with mock.patch.object(srv.socket, 'socket', side_effect=OSError('no route')), \
+             mock.patch.object(srv.socket, 'gethostbyname', return_value='127.0.0.1'):
+            self.assertIsNone(srv._local_ip())
+
 
 if __name__ == '__main__':
     unittest.main()

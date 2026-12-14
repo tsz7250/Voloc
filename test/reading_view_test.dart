@@ -22,7 +22,11 @@ void main() {
   testWidgets('reading view honours the three display modes', (tester) async {
     mockPathProvider();
     SharedPreferences.setMockInitialValues({});
-    addTearDown(() => kSettings.readingMode = SubtitleMode.bilingual);
+    kSettings.chineseScript = 'simplified';
+    addTearDown(() {
+      kSettings.chineseScript = 'traditional';
+      kSettings.readingMode = SubtitleMode.source;
+    });
     final store = TranscriptStore();
     final path = await tester.runAsync(() => store.append(null, '原文內容'));
     store.writeTrans(path!, language: 'en', translations: ['translated']);
@@ -54,7 +58,11 @@ void main() {
       (tester) async {
     mockPathProvider();
     SharedPreferences.setMockInitialValues({});
-    addTearDown(() => kSettings.readingMode = SubtitleMode.bilingual);
+    kSettings.chineseScript = 'simplified';
+    addTearDown(() {
+      kSettings.chineseScript = 'traditional';
+      kSettings.readingMode = SubtitleMode.source;
+    });
     final store = TranscriptStore();
     final path = await tester.runAsync(() => store.append(null, 'Hello'));
     store.writeTrans(path!, language: 'en', translations: ['你好']);
@@ -83,7 +91,7 @@ void main() {
     mockPathProvider();
     SharedPreferences.setMockInitialValues({});
     kSettings.readingMode = SubtitleMode.source;
-    addTearDown(() => kSettings.readingMode = SubtitleMode.bilingual);
+    addTearDown(() => kSettings.readingMode = SubtitleMode.source);
 
     final settings = AsrService();
     final engine = FakeAsr();

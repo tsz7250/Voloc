@@ -404,12 +404,16 @@
 					"-ObjC",
 					"-all_load",
 					"-lfunasr",
+					"-Wl,-u,_funasr_create",
+					"-Wl,-u,_funasr_destroy",
+					"-Wl,-u,_funasr_transcribe",
 					"-framework",
 					"Accelerate",
 					"-lc++",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.tsz7250.voloc;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRIP_STYLE = "non-global";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				VERSIONING_SYSTEM = "apple-generic";
@@ -598,6 +602,9 @@
 					"-ObjC",
 					"-all_load",
 					"-lfunasr",
+					"-Wl,-u,_funasr_create",
+					"-Wl,-u,_funasr_destroy",
+					"-Wl,-u,_funasr_transcribe",
 					"-framework",
 					"Accelerate",
 					"-lc++",
@@ -633,12 +640,16 @@
 					"-ObjC",
 					"-all_load",
 					"-lfunasr",
+					"-Wl,-u,_funasr_create",
+					"-Wl,-u,_funasr_destroy",
+					"-Wl,-u,_funasr_transcribe",
 					"-framework",
 					"Accelerate",
 					"-lc++",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.tsz7250.voloc;
 				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRIP_STYLE = "non-global";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				VERSIONING_SYSTEM = "apple-generic";

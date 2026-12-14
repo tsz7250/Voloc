@@ -97,6 +97,9 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     _docFocus.addListener(_onDocFocus);
     _mirrorDoc();
     unawaited(_backfillReading());
+    if (widget.initialPath == null) {
+      unawaited(_task.preload());
+    }
   }
 
   /// Nothing decoding, nothing unsaved — safe to write the whole document.
@@ -380,6 +383,33 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
     if (!await _commitDoc()) return; // apply pending document edits first
     if (!await _recorder.hasPermission()) return;
     if (!mounted || _task.busy) return;
+    try {
+      await _task.ensureDraftReady();
+    } catch (e) {
+      debugPrint('Draft download failed: $e');
+      if (mounted) {
+        final l10n = AppLocalizations.of(context)!;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(l10n.draftDownloadFailed),
+            action: SnackBarAction(
+              label: l10n.retry,
+              onPressed: () {
+                if (mounted && !_recording && !_toggling) unawaited(_toggle());
+              },
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    if (!mounted || _task.busy) return;
+    await _asr.init();
+    if (!mounted) {
+      unawaited(_asr.releaseWorkers());
+      return;
+    }
+    if (_asr.state != EngineState.ready) return;
     await _task.start();
     if (!mounted) {
       _task.stop();
@@ -669,11 +699,15 @@ class _TranscriptScreenState extends State<TranscriptScreen> {
                 constraints: const BoxConstraints(maxWidth: 600),
                 child: Column(
                   children: [
-                    if (_task.busy || _task.status == ConversationStatus.failed)
+                    if (_asr.state == EngineState.initializing ||
+                        _task.busy ||
+                        _task.status == ConversationStatus.failed)
                       Padding(
                         padding: const EdgeInsets.all(12),
                         child: Text(
-                          conversationStatusLabel(_task.status, l10n),
+                          _asr.state == EngineState.initializing
+                              ? l10n.loadingModel
+                              : conversationStatusLabel(_task.status, l10n),
                         ),
                       ),
                     Expanded(

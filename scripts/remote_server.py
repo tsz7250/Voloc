@@ -12,6 +12,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import struct
 import tempfile
 import time
@@ -297,9 +298,30 @@ async def handle(ws):
         print(f'client disconnected: {peer}', flush=True)
 
 
+def _local_ip() -> str | None:
+    """取得主要對外路由的單一區網 IPv4（不送出封包），失敗退回 hostname 解析。"""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(('8.8.8.8', 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith('127.'):
+                return ip
+    except OSError:
+        pass
+    try:
+        ip = socket.gethostbyname(socket.gethostname())
+        if ip and not ip.startswith('127.'):
+            return ip
+    except OSError:
+        pass
+    return None
+
+
 async def main():
     _load_models()
-    print(f'Voloc remote server on ws://0.0.0.0:{PORT}  配對碼: {TOKEN}',
+    lan_ip = _local_ip()
+    lan_hint = f' (LAN: ws://{lan_ip}:{PORT})' if lan_ip else ''
+    print(f'Voloc remote server on ws://0.0.0.0:{PORT}{lan_hint}  配對碼: {TOKEN}',
           flush=True)
     async with websockets.serve(handle, '0.0.0.0', PORT, max_size=32 << 20):
         await asyncio.Future()

@@ -537,4 +537,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get chineseScriptTitle => 'Chinese script';
+
+  @override
+  String get loadingModel => 'Loading model…';
+
+  @override
+  String get draftDownloadFailed =>
+      'Draft model download failed. Check your connection and retry.';
 }

@@ -335,7 +335,7 @@ const List<DedicatedModel> dedicatedModels = [
     language: 'en',
     kind: 'transducer',
     label: 'Parakeet TDT Ultra',
-    note: '最高準確・較大',
+    note: '推薦・最高準確・較大',
     files: [
       DownloadFile(
           'parakeet-v2',
@@ -364,7 +364,7 @@ const List<DedicatedModel> dedicatedModels = [
     language: 'en',
     kind: 'moonshine2',
     label: 'Moonshine v2 英文',
-    note: '推薦・輕量・自帶標點',
+    note: '輕量・自帶標點',
     selfPunctuating: true,
     files: [
       DownloadFile(
@@ -398,7 +398,7 @@ DedicatedModel? modelFor(String language,
     case 'yue':
       want = 'wenet-yue'; // test_audio 實測 CER 5.4%（內建 SenseVoice 5.7%）
     case 'en':
-      want = 'moonshine-v2-en';
+      want = 'parakeet-v2';
     default:
       return null;
   }

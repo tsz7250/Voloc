@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:voloc/app_settings.dart';
@@ -8,6 +11,7 @@ import 'package:voloc/conversation_tasks.dart';
 import 'package:voloc/history_page.dart';
 import 'package:voloc/recording_page.dart';
 import 'package:voloc/remote_asr.dart';
+import 'package:voloc/ui_common.dart';
 
 import 'fake_asr.dart';
 import 'helpers.dart';
@@ -210,4 +214,125 @@ void main() {
     await tester.runAsync(() => waitFor(() => !task.busy));
     await tester.pumpAndSettle();
   });
+
+  testWidgets('recording page shows loadingModel while engine initializes and shareOrigin is non-empty',
+      (tester) async {
+    mockPathProvider();
+    SharedPreferences.setMockInitialValues({'asr.onboarding.done': '1'});
+    final settings = AsrService();
+    final engine = FakeAsr();
+    final tasks = ConversationTasks(settings, createEngine: () => engine);
+    addTearDown(() {
+      tasks.dispose();
+      settings.dispose();
+    });
+
+    Rect? capturedOrigin;
+    await tester.pumpWidget(localizedApp(
+      Builder(
+        builder: (context) {
+          capturedOrigin = shareOrigin(context);
+          return TranscriptScreen(asr: settings);
+        },
+      ),
+    ));
+    await tester.pump();
+    expect(capturedOrigin, isNotNull);
+    expect(capturedOrigin!.isEmpty, isFalse);
+
+    engine.state = EngineState.initializing;
+    engine.changed();
+    await tester.pump();
+    expect(find.text('正在載入模型…'), findsOneWidget);
+
+    engine.state = EngineState.ready;
+    engine.changed();
+    await tester.pump();
+    expect(find.text('正在載入模型…'), findsNothing);
+  });
+
+  testWidgets(
+      'new conversation preloads, old conversation does not, and draft failure blocks recording with retry',
+      (tester) async {
+    mockPathProvider();
+    SharedPreferences.setMockInitialValues({'asr.onboarding.done': '1'});
+    final tmp = Directory.systemTemp.createTempSync('voloc-ui-preload-');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+    await kSettings.setRemoteConfig(const RemoteConfig(
+        enabled: true, host: '192.168.1.10', port: 8766, token: 'tok'));
+    addTearDown(() => kSettings.setRemoteConfig(const RemoteConfig()));
+
+    // 1. Old conversation (initialPath != null) does NOT preload.
+    final oldSettings = AsrService()..modelsDir = tmp.path;
+    final oldEngine = FakeAsr();
+    final oldTasks =
+        ConversationTasks(oldSettings, createEngine: () => oldEngine);
+    addTearDown(() {
+      oldTasks.dispose();
+      oldSettings.dispose();
+    });
+    final existingFile = File('${tmp.path}/old.txt')..writeAsStringSync('舊內容');
+    await tester.pumpWidget(localizedApp(
+      TranscriptScreen(
+        key: const ValueKey('old'),
+        asr: oldSettings,
+        initialPath: existingFile.path,
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(oldEngine.initializations, 0);
+
+    // 2. New conversation (initialPath == null) preloads in background.
+    final newSettings = AsrService()..modelsDir = tmp.path;
+    final newEngine = FakeAsr();
+    final newTasks =
+        ConversationTasks(newSettings, createEngine: () => newEngine);
+    addTearDown(() {
+      newTasks.dispose();
+      newSettings.dispose();
+    });
+    await tester.pumpWidget(localizedApp(
+      TranscriptScreen(key: const ValueKey('new'), asr: newSettings),
+    ));
+    await tester.pumpAndSettle();
+    expect(newEngine.initializations, 1);
+
+    // 3. Draft failure on Record blocks recording and shows Retry action.
+    const recordChannel = MethodChannel('com.llfbandit.record/messages');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(recordChannel, (call) async {
+      if (call.method == 'hasPermission') return true;
+      return null;
+    });
+    addTearDown(() => TestDefaultBinaryMessengerBinding
+        .instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(recordChannel, null));
+
+    final failSettings = _FailingDraftAsr();
+    final failEngine = FakeAsr();
+    final failTasks =
+        ConversationTasks(failSettings, createEngine: () => failEngine);
+    addTearDown(() {
+      failTasks.dispose();
+      failSettings.dispose();
+    });
+    await tester.pumpWidget(localizedApp(
+      TranscriptScreen(key: const ValueKey('fail'), asr: failSettings),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.mic_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('草稿模型下載失敗，請檢查網路後重試'), findsOneWidget);
+    expect(find.text('重試'), findsOneWidget);
+    expect(failEngine.initializations, 0);
+  });
+}
+
+class _FailingDraftAsr extends AsrService {
+  @override
+  Future<void> ensureModelsDir() async {}
+
+  @override
+  Future<void> ensureDraftDownloaded([String? lang]) =>
+      Future.error(Exception('offline'));
 }

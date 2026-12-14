@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>需要麥克風權限以進行即時語音轉錄</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>需要區域網路權限以連線至電腦進行遠端語音辨識與翻譯</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

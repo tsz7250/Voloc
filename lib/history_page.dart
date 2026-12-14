@@ -145,7 +145,8 @@ class _HistoryPageState extends State<HistoryPage> {
     ];
     SharePlus.instance.share(ShareParams(
         files: files,
-        text: AppLocalizations.of(context)!.sharedCount(files.length)));
+        text: AppLocalizations.of(context)!.sharedCount(files.length),
+        sharePositionOrigin: shareOrigin(context)));
   }
 
   void _batchExport() {
