@@ -1,111 +1,136 @@
 import AVFoundation
 import Foundation
 
-/// Streams PCM16 mono 16 kHz into an AAC-ADTS file via AudioConverter.
+/// Streams PCM16 mono 16 kHz into an AAC-ADTS file via AVAudioConverter.
 /// ADTS framing keeps the file byte-appendable across recording sessions —
 /// one file per conversation; resumed sessions append frames with identical
 /// headers (fixed sample rate / channels).
 @objc final class AacAdtsEncoder: NSObject {
-  private var converter: AudioConverterRef?
+  private var converter: AVAudioConverter?
+  private var compressed: AVAudioCompressedBuffer?
   private var handle: FileHandle?
-  private var pending = Data()
-  private var pendingOffset = 0
-  private var flushing = false
-  private var output = [UInt8](repeating: 0, count: 8192)
-  private var packetDescs = [AudioStreamPacketDescription](
-    repeating: AudioStreamPacketDescription(), count: 16)
+  private var carry: UInt8?
 
-  private enum Err: Error { case convert(OSStatus) }
-  /// Custom sentinel returned by [inputCallback] when the current PCM chunk is
-  /// exhausted mid-stream (not flushing), so AudioConverter pauses instead of
-  /// treating 0 packets + noErr as end-of-stream.
-  private static let noMoreDataErr: OSStatus = 1986619748 // 'vned'
+  private let inputFormat = AVAudioFormat(
+    commonFormat: .pcmFormatInt16,
+    sampleRate: 16000,
+    channels: 1,
+    interleaved: true)!
+
+  private enum Err: Error { case setup, convert(String) }
 
   func begin(path: String) throws {
-    var src = AudioStreamBasicDescription(
-      mSampleRate: 16000, mFormatID: kAudioFormatLinearPCM,
-      mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-      mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2,
-      mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
-    var dst = AudioStreamBasicDescription(
-      mSampleRate: 16000, mFormatID: kAudioFormatMPEG4AAC, mFormatFlags: 0,
-      mBytesPerPacket: 0, mFramesPerPacket: 0, mBytesPerFrame: 0,
-      mChannelsPerFrame: 1, mBitsPerChannel: 0, mReserved: 0)
-    var ref: AudioConverterRef?
-    let status = AudioConverterNew(&src, &dst, &ref)
-    guard status == noErr, let c = ref else { throw Err.convert(status) }
-    converter = c
-    var bitrate: UInt32 = 48000
-    AudioConverterSetProperty(
-      c, kAudioConverterEncodeBitRate,
-      UInt32(MemoryLayout<UInt32>.size), &bitrate)
+    finish()
+    guard let outputFormat = AVAudioFormat(settings: [
+      AVFormatIDKey: kAudioFormatMPEG4AAC,
+      AVSampleRateKey: 16000,
+      AVNumberOfChannelsKey: 1,
+    ]), let c = AVAudioConverter(from: inputFormat, to: outputFormat) else {
+      throw Err.setup
+    }
+    c.bitRate = 48000
+    let maxPacketSize = max(c.maximumOutputPacketSize, 1024)
+    let out = AVAudioCompressedBuffer(
+      format: outputFormat,
+      packetCapacity: 16,
+      maximumPacketSize: maxPacketSize)
     if !FileManager.default.fileExists(atPath: path) {
       FileManager.default.createFile(atPath: path, contents: nil)
     }
-    handle = FileHandle(forWritingAtPath: path)
-    handle?.seekToEndOfFile()  // resumed sessions append
-    pending = Data()
-    pendingOffset = 0
-    flushing = false
+    guard let h = FileHandle(forWritingAtPath: path) else { throw Err.setup }
+    h.seekToEndOfFile()  // resumed sessions append
+    converter = c
+    compressed = out
+    handle = h
+    carry = nil
   }
 
   func encode(pcm: Data) throws {
-    guard let c = converter, handle != nil else { return }
-    flushing = false
-    pending = pcm
-    pendingOffset = 0
-    try drain(c)
+    guard let c = converter, let out = compressed, let h = handle else { return }
+    var bytes: Data
+    if let b = carry {
+      bytes = Data([b])
+      bytes.append(pcm)
+      carry = nil
+    } else {
+      bytes = pcm
+    }
+    if bytes.count & 1 == 1 {
+      carry = bytes.removeLast()
+    }
+    guard !bytes.isEmpty else { return }
+    try drain(c, output: out, handle: h, pcm: bytes, flushing: false)
   }
 
   func finish() {
-    guard let c = converter else { return }
-    flushing = true
-    if handle != nil { try? drain(c) }
-    AudioConverterDispose(c)
+    if let c = converter, let out = compressed, let h = handle {
+      try? drain(c, output: out, handle: h, pcm: Data(), flushing: true)
+    }
     converter = nil
+    compressed = nil
     try? handle?.close()
     handle = nil
-    pending = Data()
+    carry = nil
   }
 
-  /// Feed [pending] to the converter and append every produced AAC packet,
+  /// Feed [pcm] to the converter and append every produced AAC packet,
   /// ADTS-framed, to the file.
-  private func drain(_ c: AudioConverterRef) throws {
-    guard let handle = handle else { return }
+  private func drain(
+    _ c: AVAudioConverter,
+    output: AVAudioCompressedBuffer,
+    handle: FileHandle,
+    pcm: Data,
+    flushing: Bool
+  ) throws {
+    let totalFrames = pcm.count / 2
+    var frameOffset = 0
     while true {
-      var produced: UInt32 = UInt32(packetDescs.count)
-      var status: OSStatus = noErr
-      output.withUnsafeMutableBytes { (ptr: UnsafeMutableRawBufferPointer) in
-        var abl = AudioBufferList()
-        abl.mNumberBuffers = 1
-        abl.mBuffers[0].mNumberChannels = 1
-        abl.mBuffers[0].mDataByteSize = UInt32(output.count)
-        abl.mBuffers[0].mData = ptr.baseAddress
-        withUnsafeMutablePointer(to: &abl) { ablp in
-          packetDescs.withUnsafeMutableBufferPointer { descs in
-            var descPtr: UnsafeMutablePointer<AudioStreamPacketDescription>? =
-              descs.baseAddress
-            status = AudioConverterFillComplexBuffer(
-              c, AacAdtsEncoder.inputCallback,
-              Unmanaged.passUnretained(self).toOpaque(),
-              &produced, ablp, &descPtr)
+      output.packetCount = 0
+      output.byteLength = 0
+      var error: NSError?
+      let status = c.convert(to: output, error: &error) { inNumPackets, outStatus in
+        let remaining = totalFrames - frameOffset
+        guard remaining > 0 else {
+          outStatus.pointee = flushing ? .endOfStream : .noDataNow
+          return nil
+        }
+        let count = inNumPackets > 0 ? min(remaining, Int(inNumPackets)) : remaining
+        guard let buf = AVAudioPCMBuffer(
+          pcmFormat: self.inputFormat,
+          frameCapacity: AVAudioFrameCount(count)),
+          let dst = buf.int16ChannelData?[0]
+        else {
+          outStatus.pointee = .noDataNow
+          return nil
+        }
+        let byteStart = frameOffset * 2
+        let byteCount = count * 2
+        pcm.withUnsafeBytes { raw in
+          if let base = raw.baseAddress {
+            memcpy(dst, base.advanced(by: byteStart), byteCount)
           }
         }
+        buf.frameLength = AVAudioFrameCount(count)
+        frameOffset += count
+        outStatus.pointee = .haveData
+        return buf
       }
-      if status != noErr && status != AacAdtsEncoder.noMoreDataErr {
-        throw Err.convert(status)
+      if status == .error {
+        throw Err.convert(error?.localizedDescription ?? "AAC conversion failed")
       }
-      if produced > 0 {
-        for i in 0..<Int(produced) {
-          let d = packetDescs[i]
+      if output.packetCount > 0, let descs = output.packetDescriptions {
+        for i in 0..<Int(output.packetCount) {
+          let d = descs[i]
           let size = Int(d.mDataByteSize)
           guard size > 0 else { continue }
           let start = Int(d.mStartOffset)
           handle.write(adtsHeader(size: size))
-          handle.write(Data(output[start..<(start + size)]))
+          handle.write(Data(bytes: output.data.advanced(by: start), count: size))
         }
       }
-      if status == AacAdtsEncoder.noMoreDataErr || produced == 0 { break }
+      if status != .haveData || (output.packetCount == 0 && frameOffset >= totalFrames) {
+        break
+      }
     }
   }
 
@@ -124,31 +149,4 @@ import Foundation
     ]
     return Data(h)
   }
-
-  private static let inputCallback:
-    AudioConverterInputProcedure = {
-      refCon, ioNumberDataPackets, ioData, _ in
-      guard let refCon = refCon else {
-        ioNumberDataPackets.pointee = 0
-        return noErr
-      }
-      let encoder = Unmanaged<AacAdtsEncoder>.fromOpaque(refCon)
-        .takeUnretainedValue()
-      let available = encoder.pending.count - encoder.pendingOffset
-      if available == 0 {
-        ioNumberDataPackets.pointee = 0
-        return encoder.flushing ? noErr : AacAdtsEncoder.noMoreDataErr
-      }
-      let capacity = Int(ioData.pointee.mBuffers[0].mDataByteSize)
-      let n = min(available, capacity)
-      if let dst = ioData.pointee.mBuffers[0].mData {
-        encoder.pending.copyBytes(
-          to: dst.assumingMemoryBound(to: UInt8.self),
-          from: encoder.pendingOffset..<(encoder.pendingOffset + n))
-      }
-      ioData.pointee.mBuffers[0].mDataByteSize = UInt32(n)
-      ioNumberDataPackets.pointee = UInt32(n / 2)  // 1 packet = 1 frame = 2 bytes
-      encoder.pendingOffset += n
-      return noErr
-    }
 }
