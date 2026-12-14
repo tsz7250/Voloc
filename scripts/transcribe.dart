@@ -41,6 +41,7 @@ Future<void> main(List<String> args) async {
   String? tokens;
   String? punctPath;
   String? dpdfnetDir;
+  String? dumpDenoisedWav;
   String? outPath;
 
   for (var i = 0; i < args.length; i++) {
@@ -61,6 +62,8 @@ Future<void> main(List<String> args) async {
         punctPath = args[++i];
       case '--dpdfnet':
         dpdfnetDir = args[++i];
+      case '--dump-denoised-wav':
+        dumpDenoisedWav = args[++i];
       case '--out':
         outPath = args[++i];
       default:
@@ -91,14 +94,17 @@ Future<void> main(List<String> args) async {
   final inputRate = wave.sampleRate;
   var denoiseSecs = 0.0;
 
-  final cfg = modelDir == null
-      ? _senseVoiceConfig('assets/models', lang)
-      : _dedicatedConfig(modelDir, kind, tokens ?? p.join(modelDir, 'tokens.txt'),
-          lang);
-
   final sw = Stopwatch()..start();
-  final recognizer = sherpa_onnx.OfflineRecognizer(cfg);
-  final loadSecs = sw.elapsedMilliseconds / 1000;
+  sherpa_onnx.OfflineRecognizer? recognizer;
+  var loadSecs = 0.0;
+  if (dumpDenoisedWav == null) {
+    final cfg = modelDir == null
+        ? _senseVoiceConfig('assets/models', lang)
+        : _dedicatedConfig(
+            modelDir, kind, tokens ?? p.join(modelDir, 'tokens.txt'), lang);
+    recognizer = sherpa_onnx.OfflineRecognizer(cfg);
+    loadSecs = sw.elapsedMilliseconds / 1000;
+  }
   sw.reset();
 
   sherpa_onnx.OfflinePunctuation? punct;
@@ -122,6 +128,7 @@ Future<void> main(List<String> args) async {
   final denoiseLoadSecs = denoiseLoadWatch.elapsedMicroseconds / 1e6;
   var maxDenoiseSecs = 0.0;
   var decodeSecs = 0.0;
+  final dumpedSamples = dumpDenoisedWav == null ? null : <double>[];
   String decodePiece(Float32List piece) {
     var samples = piece;
     if (finalDenoiser != null) {
@@ -134,8 +141,13 @@ Future<void> main(List<String> args) async {
       denoiseSecs += elapsed;
       if (elapsed > maxDenoiseSecs) maxDenoiseSecs = elapsed;
     }
+    if (dumpedSamples != null) {
+      dumpedSamples.addAll(samples);
+      dumpedSamples.addAll(List<double>.filled(3200, 0.0)); // 0.2s pause
+      return '';
+    }
     final timer = Stopwatch()..start();
-    final stream = recognizer.createStream();
+    final stream = recognizer!.createStream();
     try {
       stream.acceptWaveform(samples: samples, sampleRate: 16000);
       recognizer.decode(stream);
@@ -249,9 +261,17 @@ Future<void> main(List<String> args) async {
   } else {
     text = decodePiece(inputSamples);
   }
-  recognizer.free();
+  recognizer?.free();
   punct?.free();
   finalDenoiser?.free();
+  if (dumpDenoisedWav != null && dumpedSamples != null) {
+    sherpa_onnx.writeWave(
+      filename: dumpDenoisedWav,
+      samples: Float32List.fromList(dumpedSamples),
+      sampleRate: 16000,
+    );
+    stderr.writeln('已寫降噪 WAV: $dumpDenoisedWav (${(dumpedSamples.length / 16000).toStringAsFixed(1)}s)');
+  }
 
   final totalSecs = sw.elapsedMicroseconds / 1e6 + denoiseSecs;
   final rtf = duration == 0 ? 0.0 : totalSecs / duration;

@@ -26,21 +26,21 @@
 
 | 語言 | 模型 | 大小 | 準確率 | RTF | 定位 |
 |---|---|---|---|---|---|
-| 普通話 | Fun-ASR-Nano(GGUF) | 953 MB | CER 4.75% | 0.11 | **預設**・自帶標點 |
+| 普通話 | Fun-ASR-Nano(GGUF) | 953 MB | CER 4.75% | 0.18 | **預設**・自帶標點 |
 | 普通話 | Paraformer | 243 MB | CER 5.81% | 0.19 | 輕量・快 |
 | 粵語 | WSYue Conformer | 135 MB | CER 13.57% | 0.19 | **預設**・yue 專門訓練 |
 | 英文 | Parakeet TDT v2 | 661 MB | WER 5.41% | 0.21 | **預設**・高準確 |
 | 英文 | Moonshine v2 | 141 MB | WER 6.50% | 0.15 | 輕量・自帶標點 |
 
-> 重測（2026-12-14，Windows x64，16kHz 單聲道，`scripts/cer.py` 統一計分）：Fun-ASR-Nano 用官方 `runtime-llamacpp-v0.2.6`（Windows avx2，`--chunk 30`）；其餘 4 個 sherpa 模型走 `scripts/transcribe.dart --vad --dpdfnet assets/models`（鏡像 app 現行 VAD→切段→DPDFNet 12 dB 降噪→逐段解碼+標點，RTF 含單緒 CPU 降噪耗時）。
+> 重測（2026-12-14，Windows x64，16kHz 單聲道，`scripts/cer.py` 統一計分，由 `scripts/eval_readme.ps1` 驅動）：所有 Pass 2 模型皆鏡像 app 現行 Silero VAD 切段→DPDFNet 12 dB 降噪→逐段解碼（RTF 含單緒 CPU 降噪耗時）；Fun-ASR-Nano 經降噪後交由官方 `runtime-llamacpp-v0.2.6`（avx2，`--chunk 30`），其餘 4 個 sherpa 模型走 `scripts/transcribe.dart --vad --dpdfnet assets/models`。
 
-**串流草稿 (Pass 1)** — 免設定，對應語言的草稿模型在背景自動下載：
+**串流草稿 (Pass 1)** — 免設定，對應語言的草稿模型在背景自動下載（與 Pass 2 同樣走 Silero VAD 切段並在段界 `reset`，但不經過 DPDFNet 降噪與標點）：
 
 | 語言 | 模型 | 大小 | 準確率 | RTF |
 |---|---|---|---|---|
-| 普通話 | zipformer large 2025 | 168 MB | CER 10.16% | 0.11 |
-| 英文 | X-ASR-zh-en int8 | 169 MB | WER 4.98% | 0.06 |
-| 粵語 | WSYue Conformer（前綴重解碼） | 共用 Pass 2（免額外下載） | — | — |
+| 普通話 | zipformer large 2025 | 168 MB | CER 11.44% | 0.13 |
+| 英文 | X-ASR-zh-en int8 | 169 MB | WER 6.08% | 0.06 |
+| 粵語 | WSYue Conformer（前綴重解碼） | 共用 Pass 2（免額外下載） | CER 19.28% | 0.17 |
 
 **區網遠端模型（選配，PC GPU）** — 由 `scripts/remote_server.py` 提供（`scripts/setup_remote_server.ps1` 一鍵安裝），實測見 `remote_eval/results.tsv`：
 

@@ -1,4 +1,4 @@
-# README 模型陣容重測驅動:9 sherpa 列 + 1 Fun-ASR 列,逐一轉錄 → cer.py → 彙總表。
+﻿# README 模型陣容重測驅動:9 sherpa 列 + 1 Fun-ASR 列,逐一轉錄 → cer.py → 彙總表。
 # 產物:test_audio/hyp/<id>.txt(純轉錄)、<id>.log(效能行)、results.txt(彙總)。
 # 單列失敗不中斷整批;重跑會跳過已有 hyp 的列(刪掉該 hyp 即重測)。
 $ErrorActionPreference = 'Continue'
@@ -24,21 +24,14 @@ function Dur($wav) { [math]::Round(((Get-Item $wav).Length - 44) / 32000, 1) }
 
 # ── 矩陣:id / 工具 / 參數 / wav / 逐字稿 / README 準確率 / README RTF ──
 $rows = @(
-  @{ id = 'zh-funasr';       tool = 'funasr';  wav = '16k-ch.wav';  ref = 'ch.txt';  readme = 'CER 4.83%';  rrtf = '0.17' },
-  @{ id = 'zh-paraformer';   tool = 'sherpa';  wav = '16k-ch.wav';  ref = 'ch.txt';  readme = 'CER 6.17%';  rrtf = '0.06'; args = @('--model', "$models\paraformer-zh", '--kind', 'paraformer', '--punct', $punct) },
-  @{ id = 'zh-sensevoice';   tool = 'sherpa';  wav = '16k-ch.wav';  ref = 'ch.txt';  readme = 'CER 7.43%';  rrtf = '0.04'; args = @('--lang', 'zh', '--punct', $punct) },
-  @{ id = 'yue-wsyue';       tool = 'sherpa';  wav = '16k-yue.wav'; ref = 'yue.txt'; readme = 'CER 1.90%';  rrtf = '0.04'; args = @('--model', "$models\wenet-yue", '--kind', 'wenet-ctc', '--punct', $punct) },
-  @{ id = 'yue-sensevoice';  tool = 'sherpa';  wav = '16k-yue.wav'; ref = 'yue.txt'; readme = 'CER 5.57%';  rrtf = '0.04'; args = @('--lang', 'yue', '--punct', $punct) },
-  @{ id = 'en-parakeet';     tool = 'sherpa';  wav = '16k-eng.wav'; ref = 'eng.txt'; readme = 'WER 5.27%';  rrtf = '0.12'; args = @('--model', "$models\parakeet-v2", '--kind', 'transducer', '--punct', $punct) },
-  @{ id = 'en-moonshine';    tool = 'sherpa';  wav = '16k-eng.wav'; ref = 'eng.txt'; readme = 'WER 6.56%';  rrtf = '0.06'; args = @('--model', "$models\moonshine-v2-en", '--kind', 'moonshine2') },
-  @{ id = 'zh-draft';        tool = 'stream';  wav = '16k-ch.wav';  ref = 'ch.txt';  readme = 'CER 8.6%';   rrtf = '0.09'; args = @('--model', "$models\draft-zh-2025", '--model-type', 'zipformer2') },
-  @{ id = 'en-draft';        tool = 'stream';  wav = '16k-eng.wav'; ref = 'eng.txt'; readme = 'WER 3.0%';   rrtf = '0.04'; args = @('--model', "$models\draft-en-xasr", '--model-type', 'zipformer2', '--blank-penalty', '1.5') },
-  @{ id = 'yue-draft';       tool = 'stream';  wav = '16k-yue.wav'; ref = 'yue.txt'; readme = 'CER 27.2%';  rrtf = '0.07'; args = @('--model', "$models\draft-yue-para", '--kind', 'paraformer') },
-  # ── 內建 zipformer 換 small 版評估（build/draft-eval 後續）──
-  @{ id = 'zh-draft-mob';    tool = 'stream';  wav = '16k-ch.wav';  ref = 'ch.txt';  readme = 'CER ?%';     rrtf = '?';    args = @('--model', "$models\zipformer", '--model-type', 'zipformer') },
-  @{ id = 'en-draft-mob';    tool = 'stream';  wav = '16k-eng.wav'; ref = 'eng.txt'; readme = 'WER ?%';     rrtf = '?';    args = @('--model', "$models\zipformer", '--model-type', 'zipformer') },
-  @{ id = 'zh-draft-small';  tool = 'stream';  wav = '16k-ch.wav';  ref = 'ch.txt';  readme = 'CER ?%';     rrtf = '?';    args = @('--model', "$models\draft-small", '--model-type', 'zipformer') },
-  @{ id = 'en-draft-small';  tool = 'stream';  wav = '16k-eng.wav'; ref = 'eng.txt'; readme = 'WER ?%';     rrtf = '?';    args = @('--model', "$models\draft-small", '--model-type', 'zipformer') }
+  @{ id = 'zh-funasr-dpdf';     tool = 'funasr';  wav = '16k-ch.wav';  ref = 'ch.txt';  readme = 'CER 4.75%';  rrtf = '0.11' },
+  @{ id = 'zh-paraformer-dpdf'; tool = 'sherpa';  wav = '16k-ch.wav';  ref = 'ch.txt';  readme = 'CER 5.81%';  rrtf = '0.19'; args = @('--model', "$models\paraformer-zh", '--kind', 'paraformer', '--punct', $punct, '--dpdfnet', $models) },
+  @{ id = 'yue-wsyue-dpdf';     tool = 'sherpa';  wav = '16k-yue.wav'; ref = 'yue.txt'; readme = 'CER 13.57%'; rrtf = '0.19'; args = @('--model', "$models\wenet-yue", '--kind', 'wenet-ctc', '--punct', $punct, '--dpdfnet', $models) },
+  @{ id = 'en-parakeet-dpdf';   tool = 'sherpa';  wav = '16k-eng.wav'; ref = 'eng.txt'; readme = 'WER 5.41%';  rrtf = '0.21'; args = @('--model', "$models\parakeet-v2", '--kind', 'transducer', '--punct', $punct, '--dpdfnet', $models) },
+  @{ id = 'en-moonshine-dpdf';  tool = 'sherpa';  wav = '16k-eng.wav'; ref = 'eng.txt'; readme = 'WER 6.50%';  rrtf = '0.15'; args = @('--model', "$models\moonshine-v2-en", '--kind', 'moonshine2', '--dpdfnet', $models) },
+  @{ id = 'zh-draft-vad';       tool = 'stream';  wav = '16k-ch.wav';  ref = 'ch.txt';  readme = 'CER ?%';     rrtf = '?';    args = @('--model', "$models\draft-zh-2025", '--model-type', 'zipformer2', '--vad') },
+  @{ id = 'en-draft-vad';       tool = 'stream';  wav = '16k-eng.wav'; ref = 'eng.txt'; readme = 'WER ?%';     rrtf = '?';    args = @('--model', "$models\draft-en-xasr", '--model-type', 'zipformer2', '--blank-penalty', '1.5', '--vad') },
+  @{ id = 'yue-draft-wsyue';    tool = 'stream';  wav = '16k-yue.wav'; ref = 'yue.txt'; readme = 'CER ?%';     rrtf = '?';    args = @('--model', "$models\wenet-yue", '--kind', 'wenet-ctc-redecode', '--vad') }
 )
 
 $results = @()
@@ -55,19 +48,24 @@ foreach ($r in $rows) {
   else {
     $dur = Dur $wav
     if ($r.tool -eq 'funasr') {
-      # 官方 llama-funasr-cli:30s 切段(鏡像先前 4.83% 的測法)。
-      # Start-Process 重導 = stdout 原始 UTF-8 位元組直寫檔,不經 console 編碼。
+      # 先走與 App 相同的 Silero VAD + DPDFNet 12 dB 降噪，再餵給 llama-funasr-cli。
+      $denoisedWav = Join-Path $hyp "$id.denoised.wav"
+      $denoiseLog = Join-Path $hyp "$id.denoise.log"
+      dart run scripts/transcribe.dart $wav --vad --dpdfnet $models --dump-denoised-wav $denoisedWav 1> $denoiseLog 2>&1
+      $denoiseSecs = [double]([regex]::Match((Get-Content $denoiseLog -Raw -Encoding utf8), 'denoise=([\d.]+)s').Groups[1].Value)
       $errLog = Join-Path $hyp "$id.err.log"
       $sw = [Diagnostics.Stopwatch]::StartNew()
       $proc = Start-Process -FilePath $funasrCli -ArgumentList @(
-        '--enc', "`"$funasrEnc`"", '-m', "`"$funasrLlm`"", '--chunk', '30', '-a', "`"$wav`""
+        '--enc', "`"$funasrEnc`"", '-m', "`"$funasrLlm`"", '--chunk', '30', '-a', "`"$denoisedWav`""
       ) -RedirectStandardOutput $out -RedirectStandardError $errLog -NoNewWindow -PassThru -Wait
       $sw.Stop()
+      Remove-Item $denoisedWav -ErrorAction SilentlyContinue
       $code = $proc.ExitCode
       $done = (Select-String -Path $errLog -Pattern '\[done\] ([\d.]+)s' | Select-Object -First 1).Matches.Groups[1].Value
-      $rtf = if ($done) { [math]::Round([double]$done / $dur, 3) } else { $null }
-      "exit=$code [done]=${done}s wall=$([math]::Round($sw.Elapsed.TotalSeconds,1))s dur=${dur}s RTF $rtf (funasr, [done]/dur)" |
-        Out-File $errLog -Append
+      $total = if ($done) { [double]$done + $denoiseSecs } else { $null }
+      $rtf = if ($total) { [math]::Round($total / $dur, 3) } else { $null }
+      "PERF denoise=${denoiseSecs}s decode=${done}s total=${total}s audio=${dur}s rtf=${rtf}" |
+        Out-File $errLog -Append -Encoding utf8
       Copy-Item $errLog $log -Force
       if ($code -ne 0 -or -not $rtf) { Write-Output "FAIL: $id(見 $log)"; $results += "FAIL`t$id"; continue }
     }
